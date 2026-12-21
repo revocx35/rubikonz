@@ -1,0 +1,24 @@
+[Unit]
+Description=Rubikon Z study desk
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+User=rubikonz
+Group=rubikonz
+SupplementaryGroups=docker
+WorkingDirectory=/opt/rz
+EnvironmentFile=/etc/rubikonz.env
+ExecStart=/opt/rz/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8080 --no-access-log --no-proxy-headers --limit-concurrency 80
+UMask=0077
+PrivateTmp=false
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/rz/data /tmp
+ProtectHome=true
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
