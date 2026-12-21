@@ -5,16 +5,24 @@ An invitation-only homework desk with a private Hermes worker for each active st
 ## First use
 
 1. Open the homepage and choose an administrator name and a password of at least 12 characters. Whoever completes setup first becomes administrator. After that, only invitations can create accounts.
-2. Under **Admin**, add an OpenAI Chat Completions or Anthropic Messages connection. Include the API version in the HTTPS base URL where applicable. Save the exact model ID and its maximum input and output prices in USD per million tokens.
+2. Under **Admin**, add an OpenAI Chat Completions or Anthropic Messages connection. Include the API version in the HTTPS base URL where applicable. Use **Test connection** to check the saved key and view model IDs. Save the exact model ID. The check reads metadata without requesting a generation. Some compatible providers may lack a model-list endpoint.
 3. Create a person, copy the private link and send it directly to that person. Links expire after 24 hours. A replacement link resets the password when redeemed.
 4. Under **Allowances**, choose a person and provider, set the dollar and request caps, check the allowed models and save. Do this for the administrator too. To give two people $6 and $3 on DeepSeek, save two allowances against the same connection. Models on that connection share the allowance.
 5. Add instructions or a text-based PDF, TXT, MD or CSV. Select **Run**, choose a model and review the result. Use **Request changes** for revisions. **Mark finished here** records a local decision only.
 
 ### Accounting
 
-Limits are cumulative and start at zero access. Raise the totals to add credit. Removing every model revokes the connection. Each upstream request counts, including retries. The gateway serializes reservations in SQLite, estimates input from serialized bytes with a safety margin and reserves up to 4096 output tokens. It reconciles against returned usage and retains the reservation when billing is ambiguous. Rejected 4xx calls consume a request but release the cost estimate. Prices and usage are tracked in millionths of a dollar.
+Under **Admin → Allowances**, select the person and connection. Optionally paste a separate provider-issued API key for that person. Leave the field blank to keep the existing key. A personal key takes precedence over the connection key. Both are encrypted at rest and tested from the server. A successful test confirms metadata access only. Workers receive a short-lived capability scoped to the selected model.
 
-This is local accounting. The operator supplies rates and must account for tiered pricing and provider fees. Use provider-side caps where available. A request can be refused near the limit if its reservation would exceed the balance. The internal proxy supports non-streaming text and function tools. Provider credentials stay in the service. Workers get a temporary capability bound to one user's selected model.
+Choose a billing mode for each allowance. Existing allowances keep their historical totals and remain paused until a mode is selected. Request counts include retries. Removing all allowed models revokes access.
+
+- **DeepSeek account balance change** reads the [account balance](https://api-docs.deepseek.com/api/get-user-balance/) before and after each completion. Use a USD-only account dedicated to this deployment. The single service process serializes DeepSeek calls across users and connections. Each observed decrease is assigned to the calling user. Multiple keys on the same account share that balance. Delayed deductions, top-ups, credit expiry and other activity can skew the estimate.
+- **Provider-reported USD cost** requires a compatible provider that returns a numeric cost in USD in the usage.cost field.
+- **Request limit only** enforces the request count without a dollar limit.
+
+Dollar limits stop subsequent calls once recorded spending reaches the allowance. The final request can overshoot because cost arrives after the request. Use provider-side controls for a hard monetary ceiling. If a charge cannot be confirmed, the allowance pauses. Rejected 4xx requests count as attempts with no charge.
+
+For a correction, choose **Reconcile spending** and enter the verified cumulative USD total. Alternatively, load an unzipped, comma-separated CSV with headers, a key name or ID column and a non-negative USD charge column. Choose the correct key and verify the period and total. Include all activity since the allowance began, including prior keys if applicable. The CSV stays in the browser. Confirmation replaces the cumulative spending figure and clears the pending flag. Direct account balance checks do not import the console's per-key report.
 
 ### Optional Google Classroom
 

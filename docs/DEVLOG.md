@@ -1,5 +1,9 @@
 # Development log
 
+## 0.2.0
+
+Added saved connection tests, encrypted user-specific keys, DeepSeek balance tracking, provider-reported charges, request-only limits and CSV reconciliation. Removed fixed token rates from the UI and gateway. Existing allowances require an explicit billing selection.
+
 ## 0.1.1
 
 The homepage offers first-admin creation until one account exists. Subsequent visits show sign-in only. The promotional panel and setup key have been removed.

@@ -21,9 +21,10 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 
+import billing
 import classroom
 from db import check, db, digest, seal, token
-from gateway import allowed, run_box
+from gateway import allowed, run_box, public
 
 syncing = set()
 
@@ -264,7 +265,7 @@ def state(request: Request):
             ),
             budgets=rows(
                 c,
-                "SELECT l.*,p.name FROM limits_by_user l JOIN providers p ON p.id=l.pid WHERE uid=?",
+                "SELECT l.*,p.name,b.mode,b.pending FROM limits_by_user l JOIN providers p ON p.id=l.pid LEFT JOIN billing b USING(uid,pid) WHERE l.uid=?",
                 uid,
             ),
             jobs=rows(
@@ -285,22 +286,31 @@ def dashboard(request: Request):
             users=rows(
                 c, "SELECT id,name,admin,password IS NOT NULL AS active FROM users"
             ),
-            providers=rows(c, "SELECT id,name,kind,url FROM providers"),
-            models=rows(c, "SELECT * FROM models"),
+            providers=[
+                dict(p, deepseek=billing.deepseek(p))
+                for p in rows(c, "SELECT id,name,kind,url FROM providers")
+            ],
+            models=rows(c, "SELECT id,pid,model FROM models"),
             access=rows(c, "SELECT * FROM access"),
-            limits=rows(c, "SELECT * FROM limits_by_user"),
+            limits=rows(
+                c,
+                "SELECT l.*,b.mode,b.pending,b.secret IS NOT NULL AS dedicated FROM limits_by_user l LEFT JOIN billing b USING(uid,pid)",
+            ),
             callback=callback,
         )
 
 
-def amount(data, k, zero=False):
-    n = float(data[k])
-    check(
-        (0 if zero else 0.000001) <= n <= 100000,
-        "Check prices and spending limits.",
-        400,
-    )
-    return round(n * 1000000)
+@app.post("/admin/test")
+async def test_connection(request: Request, data: dict):
+    with db() as c:
+        identity(c, request, True)
+        p = c.execute(
+            """SELECT p.url,p.kind,coalesce(b.secret,p.secret) AS secret
+            FROM providers p LEFT JOIN billing b ON b.pid=p.id AND b.uid=? WHERE p.id=?""",
+            (data.get("uid"), data["pid"]),
+        ).fetchone()
+        check(p, "Connection not found.", 404)
+    return await billing.probe(p, public)
 
 
 @app.post("/admin/{action}")
@@ -373,10 +383,24 @@ def configure(request: Request, action: str, data: dict):
                 400,
             )
             c.execute(
-                """INSERT INTO models(pid,model,input,output) VALUES(?,?,?,?)
-            ON CONFLICT(pid,model) DO UPDATE SET input=excluded.input,output=excluded.output""",
-                (data["pid"], name, amount(data, "input"), amount(data, "output")),
+                "INSERT OR IGNORE INTO models(pid,model) VALUES(?,?)",
+                (data["pid"], name),
             )
+        elif action == "reconcile":
+            uid, pid = int(data["uid"]), int(data["pid"])
+            check(uid not in tasks, "Wait for the run to finish.", 409)
+            changed = c.execute(
+                "UPDATE limits_by_user SET spent=? WHERE uid=? AND pid=? AND used=? AND spent=?",
+                (
+                    billing.micros(data["total"]),
+                    uid,
+                    pid,
+                    int(data["used"]),
+                    int(data["previous"]),
+                ),
+            )
+            check(changed.rowcount == 1, "Usage changed. Reload the page.", 409)
+            c.execute("UPDATE billing SET pending=0 WHERE uid=? AND pid=?", (uid, pid))
         elif action == "limit":
             uid, pid = int(data["uid"]), int(data["pid"])
             mids = {int(x) for x in data["models"]}
@@ -387,12 +411,35 @@ def configure(request: Request, action: str, data: dict):
                     r[0] for r in c.execute("SELECT id FROM models WHERE pid=?", (pid,))
                 }
             )
+            p = c.execute("SELECT * FROM providers WHERE id=?", (pid,)).fetchone()
+            check(p, "Provider not found.", 404)
+            mode = data.get("mode")
+            check(
+                mode in ("requests", "reported")
+                or (mode == "balance" and billing.deepseek(p)),
+                "Select a billing mode.",
+                400,
+            )
+            check(uid not in tasks, "Wait for the current run to finish.", 409)
+            previous = c.execute(
+                "SELECT * FROM billing WHERE uid=? AND pid=?", (uid, pid)
+            ).fetchone()
+            secret = previous["secret"] if previous else None
+            if data.get("shared"):
+                secret = None
+            elif data.get("userkey", "").strip():
+                secret = seal(data["userkey"].strip())
+            c.execute(
+                """INSERT INTO billing(uid,pid,mode,secret) VALUES(?,?,?,?)
+                ON CONFLICT(uid,pid) DO UPDATE SET mode=excluded.mode,secret=excluded.secret""",
+                (uid, pid, mode, secret),
+            )
             calls = int(data["calls"])
             check(0 <= calls <= 10000000, "Check request limit.", 400)
             c.execute(
                 """INSERT INTO limits_by_user(uid,pid,cap,calls) VALUES(?,?,?,?)
             ON CONFLICT(uid,pid) DO UPDATE SET cap=excluded.cap,calls=excluded.calls""",
-                (uid, pid, amount(data, "cap", True), calls),
+                (uid, pid, billing.micros(data.get("cap", 0)), calls),
             )
             c.execute(
                 "DELETE FROM access WHERE uid=? AND mid IN (SELECT id FROM models WHERE pid=?)",
@@ -576,11 +623,7 @@ async def action(request: Request, action: str, data: dict):
                 )
                 mid = int(data["mid"])
                 m = allowed(c, uid, mid)
-                check(
-                    m["calls"] > m["used"] and m["cap"] > m["spent"],
-                    "Usage limit reached.",
-                    429,
-                )
+                billing.ready(m)
                 event(c, uid, jid, "Running")
                 tasks[uid] = asyncio.create_task(
                     execute(uid, jid, mid, str(data.get("note", ""))[:4000])

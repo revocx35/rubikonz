@@ -69,6 +69,8 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS limits_by_user(
       uid INTEGER, pid INTEGER, cap INTEGER, calls INTEGER, spent INTEGER DEFAULT 0,
       used INTEGER DEFAULT 0, PRIMARY KEY(uid,pid));
+    CREATE TABLE IF NOT EXISTS billing(
+      uid INTEGER, pid INTEGER, secret BLOB, mode TEXT, pending INTEGER DEFAULT 0, PRIMARY KEY(uid,pid));
     CREATE TABLE IF NOT EXISTS access(uid INTEGER, mid INTEGER, PRIMARY KEY(uid,mid));
     CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, client TEXT, secret BLOB);
     CREATE TABLE IF NOT EXISTS jobs(

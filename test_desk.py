@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 import db
 import gateway
+import billing
+import httpx
 import main
 
 
@@ -85,11 +87,15 @@ def seed(desk):
         ),
     )
     assert "test-provider-key" not in desk.get("/admin").text
-    post(desk, "admin/model", dict(pid=1, name="demo", input=1, output=1))
-    post(desk, "admin/model", dict(pid=1, name="other", input=1, output=1))
+    post(desk, "admin/model", dict(pid=1, name="demo"))
+    post(desk, "admin/model", dict(pid=1, name="other"))
     post(desk, "admin/invite", dict(name="student"))
     for uid, cap in [(1, 6), (2, 3)]:
-        post(desk, "admin/limit", dict(uid=uid, pid=1, models=[1], cap=cap, calls=10))
+        post(
+            desk,
+            "admin/limit",
+            dict(uid=uid, pid=1, models=[1], cap=cap, calls=cap, mode="reported"),
+        )
 
 
 def test_atomic_budgets(desk):
@@ -97,18 +103,28 @@ def test_atomic_budgets(desk):
 
     def spend(uid):
         try:
-            gateway.reserve(uid, 1, 999999, 1)
+            with db.db() as c:
+                m = gateway.allowed(c, uid, 1)
+            billing.reserve(uid, 1, gateway.allowed, m)
+            billing.settle(uid, 1, 1000000)
             return 1
         except HTTPException as e:
-            assert e.status_code == 429
+            assert e.status_code in (409, 429)
             return 0
 
     with ThreadPoolExecutor(8) as pool:
-        assert sum(pool.map(spend, [1] * 12)) == 6
-        assert sum(pool.map(spend, [2] * 12)) == 3
+        for uid, cap in [(1, 6), (2, 3)]:
+            total = sum(pool.map(spend, [uid] * 12))
+            total += sum(spend(uid) for _ in range(cap))
+            assert total == cap
     with pytest.raises(HTTPException):
-        gateway.reserve(1, 2, 1, 1)
-    post(desk, "admin/limit", dict(uid=1, pid=1, models=[1], cap=6, calls=15))
+        with db.db() as c:
+            gateway.allowed(c, 1, 2)
+    post(
+        desk,
+        "admin/limit",
+        dict(uid=1, pid=1, models=[1], cap=6, calls=15, mode="reported"),
+    )
     assert spend(1) == 0
 
 
@@ -215,3 +231,108 @@ def test_registration_closes_after_first_account(desk):
         post(visitor, "auth", credentials("owner", ""))
         assert visitor.get("/state").json()["admin"] == 1
         assert len(desk.get("/admin").json()["users"]) == 1
+
+
+def deepseek_setup(desk):
+    post(
+        desk,
+        "admin/provider",
+        dict(
+            name="DS",
+            kind="openai",
+            url="https://api.deepseek.com/v1",
+            secret="shared-fake-key",
+        ),
+    )
+    post(desk, "admin/model", dict(pid=1, name="deepseek-example"))
+    post(
+        desk,
+        "admin/limit",
+        dict(
+            uid=1,
+            pid=1,
+            models=[1],
+            cap="0.003",
+            calls=10,
+            mode="balance",
+            userkey="personal-fake-key",
+        ),
+    )
+    with db.db() as c:
+        return gateway.allowed(c, 1, 1)
+
+
+async def fake_dns(host):
+    assert host == "api.deepseek.com"
+    return "1.1.1.1"
+
+
+def test_probe_does_not_expose_keys(desk, monkeypatch):
+    deepseek_setup(desk)
+    monkeypatch.setattr(main, "public", fake_dns)
+    keys = []
+
+    async def get(self, url, **kwargs):
+        keys.append(kwargs["headers"]["authorization"])
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "demo"}]})
+        assert url.endswith("/user/balance")
+        return httpx.Response(
+            200,
+            json=dict(
+                is_available=True,
+                balance_infos=[dict(currency="USD", total_balance="1.2345")],
+            ),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    for data in [dict(pid=1), dict(pid=1, uid=1)]:
+        result = post(desk, "admin/test", data)
+        assert result["balances"] == {"USD": "1.2345"} and result["models"] == ["demo"]
+        assert "fake-key" not in str(result)
+    assert keys == ["Bearer shared-fake-key"] * 2 + ["Bearer personal-fake-key"] * 2
+    for path in ["/admin", "/state"]:
+        assert "fake-key" not in desk.get(path).text
+
+    async def denied(*a, **kw):
+        return httpx.Response(401, text="personal-fake-key")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", denied)
+    r = desk.post("/admin/test", json={"pid": 1})
+    assert r.status_code == 502 and "401" in r.text and "fake-key" not in r.text
+    with client() as stranger:
+        assert stranger.post("/admin/test", json={"pid": 1}).status_code == 401
+
+
+@pytest.mark.parametrize("end", [9997000, 10000000, 11000000])
+def test_balance_accounting(desk, monkeypatch, end):
+    m = deepseek_setup(desk)
+
+    async def usd(m, public, before=False):
+        return 10000000 if before else end
+
+    async def send(self, url, **kw):
+        assert kw["headers"]["authorization"] == "Bearer personal-fake-key"
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 123456}})
+
+    monkeypatch.setattr(gateway, "public", fake_dns)
+    monkeypatch.setattr(billing, "usd", usd)
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+
+    async def run():
+        await gateway.completion(1, 1, m, {"model": m["model"]})
+
+    asyncio.run(run())
+    l = desk.get("/admin").json()["limits"][0]
+    assert l["spent"] == max(0, 10000000 - end)
+    assert l["pending"] == int(end >= 10000000)
+    assert l["used"] == 1
+    with pytest.raises(HTTPException):
+        asyncio.run(run())
+    post(
+        desk,
+        "admin/reconcile",
+        dict(uid=1, pid=1, used=1, previous=l["spent"], total="0.001002"),
+    )
+    l = desk.get("/admin").json()["limits"][0]
+    assert l["spent"] == 1002 and not l["pending"]

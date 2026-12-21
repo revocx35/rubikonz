@@ -59,6 +59,10 @@ async def smoke():
             c.execute(
                 "INSERT INTO limits_by_user VALUES(?,?,6000000,15,0,0)", (9000 + i, i)
             )
+            c.execute(
+                "INSERT INTO billing(uid,pid,mode) VALUES(?,?,'requests')",
+                (9000 + i, i),
+            )
             c.execute("INSERT INTO access VALUES(?,?)", (9000 + i, i))
         answer = await asyncio.wait_for(
             gateway.run_box(9000 + i, i, dict(prompt="Say Demo draft", file="")), 70

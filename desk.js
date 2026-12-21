@@ -139,8 +139,11 @@ const date = (n) =>
     month: "short",
     day: "numeric",
   });
-const usage = (b) =>
-  `<div><div class="bar"><strong>${esc(b.name)}</strong><small>${money(b.spent)} / ${money(b.cap)}</small></div><progress value="${b.spent}" max="${b.cap || 1}"></progress><small>${b.used} of ${b.calls} requests</small></div>`;
+const usage = (
+  b,
+) => `<div class="stack"><div class="bar"><strong>${esc(b.name)}</strong><small>${b.used} / ${b.calls} requests</small></div>
+${b.mode === "requests" ? "<small>Request limit only</small>" : b.mode ? `<small>${b.mode === "balance" ? "Estimated from balance" : "Provider cost"} · ${money(b.spent)} / ${money(b.cap)}</small><progress value="${b.spent}" max="${b.cap || 1}"></progress>` : "<small>Choose billing in Admin</small>"}
+${b.pending ? '<p class="error">Paused until an administrator confirms the charge.</p>' : ""}</div>`;
 function modelSelect() {
   return me.models.length
     ? `<label>Model<select name="mid" id="mid">${me.models.map((m) => `<option value="${m.id}">${esc(m.name)} · ${esc(m.model)}</option>`).join("")}</select></label>`
@@ -198,8 +201,6 @@ function administration() {
     .map((u) => `<option value="${u.id}">${esc(u.name)}</option>`)
     .join("");
   const select = `<label>Provider<select name="pid" required>${providers}</select></label>`;
-  const num = (txt, name) =>
-    field(txt, name, "number", 'min="0.000001" step="0.000001"');
   return `<h1>Administration</h1><div class="grid admin"><div class="stack">
     <section class="card stack"><h2>People</h2>
     ${admin.users.map((u) => `<div class="bar rule"><strong>${esc(u.name)}</strong>${u.admin ? '<span class="tag">Admin</span>' : btn(u.active ? "Reset link" : "New link", "invite:" + u.id)}</div>`).join("")}
@@ -210,17 +211,14 @@ function administration() {
     ${admin.providers
       .map(
         (p) =>
-          `<div class="rule"><b>${esc(p.name)}</b> · ${esc(p.kind)}<p>${esc(p.url)}</p>${admin.models
+          `<div class="rule stack"><div class="bar"><b>${esc(p.name)}</b>${btn("Test connection", "probe:" + p.id)}</div><small>${esc(p.kind)} · ${esc(p.url)}</small><div id="check-${p.id}" aria-live="polite"></div>${admin.models
             .filter((m) => m.pid === p.id)
-            .map(
-              (m) =>
-                `<p>${esc(m.model)} · ${money(m.input)} in / ${money(m.output)} out</p>`,
-            )
+            .map((m) => `<p>${esc(m.model)}</p>`)
             .join("")}</div>`,
       )
       .join("")}
     <details><summary>Add connection or replace key</summary>${form("provider", field("Provider name", "name") + '<label>Format<select name="kind"><option value="openai">OpenAI chat completions</option><option value="anthropic">Anthropic messages</option></select></label>' + field("Base URL including version", "url", "url", 'placeholder="https://api.example.com/v1"') + field("API key", "secret", "password", 'autocomplete="off"'), "Save connection")}</details>
-    ${providers ? form("model", select + field("Exact model ID", "name") + "<small>Set upper-bound USD prices per million tokens. Use the highest applicable rates.</small>" + num("Input price", "input") + num("Output price", "output"), "Save model pricing") : ""}</section>
+    ${providers ? form("model", select + field("Exact model ID", "name"), "Save model") : ""}</section>
     <section class="card stack"><h2>Google Classroom</h2><p>Use a Google web OAuth client with Classroom and Drive APIs enabled. Changing it disconnects current accounts.</p><small>Redirect URI</small><code>${esc(admin.callback)}</code>
     ${form("google", field("Client ID", "client") + field("Client secret", "secret", "password"), "Save Google connection")}</section></div></div>`;
 }
@@ -230,8 +228,18 @@ function choices() {
   const uid = +f.elements.uid.value,
     pid = +f.elements.pid.value;
   const l = admin.limits.find((x) => x.uid === uid && x.pid === pid);
+  const provider = admin.providers.find((p) => p.id === pid);
   $("choices").innerHTML = `${l ? usage({ ...l, name: "Used" }) : ""}
-    ${field("Budget in USD", "cap", "number", 'min="0" step="0.000001" value="' + (l?.cap || 0) / 1e6 + '"')}
+    <label>API key for this person<input type="password" name="userkey" autocomplete="off" placeholder="${l?.dedicated ? "Leave blank to keep this key" : "Leave blank to use provider key"}"></label>
+    ${l?.dedicated ? '<label><input type="checkbox" name="shared"> Switch back to provider key</label>' : ""}
+    ${l ? btn("Test saved " + (l.dedicated ? "personal" : "provider") + " key", "personal:" + uid) + `<div id="check-user" aria-live="polite"></div>` : ""}
+    <label>Billing<select name="mode" id="billing-mode" required>
+      <option value="">Choose how to limit usage</option>
+      ${provider.deepseek ? '<option value="balance">DeepSeek account balance change</option>' : '<option value="reported">Provider-reported USD cost</option>'}
+      <option value="requests">Request limit only</option>
+    </select></label>
+    <p id="billing-info"></p>
+    <div id="budget">${field("Budget in USD", "cap", "number", 'min="0" step="0.000001" value="' + (l?.cap || 0) / 1e6 + '"')}</div>
     ${field("Maximum requests", "calls", "number", 'min="0" value="' + (l?.calls ?? 100) + '"')}
     <b>Allowed models</b>${
       admin.models
@@ -242,6 +250,47 @@ function choices() {
         )
         .join("") || "<small>Add a model first.</small>"
     }`;
+  $("billing-mode").value = l?.mode || "";
+  billingInfo();
+  if (l)
+    $("choices").insertAdjacentHTML(
+      "beforeend",
+      btn("Reconcile spending", "reconcile:" + uid),
+    );
+}
+function billingInfo() {
+  const mode = $("billing-mode").value;
+  $("budget").hidden = mode === "requests" || !mode;
+  $("billing-info").textContent =
+    {
+      balance:
+        "Use a USD account dedicated to Rubikon Z. One request runs at a time. Other activity or delayed billing can skew estimates. The last request can exceed the budget. Unconfirmed charges pause access.",
+      reported:
+        "Requires a provider returning usage.cost in USD. Missing charges pause access. The last request can exceed the budget.",
+      requests: "No dollar cap. Only the request count limits usage.",
+    }[mode] || "";
+}
+async function testSaved(pid, uid) {
+  const el = $(uid ? "check-user" : "check-" + pid);
+  el.textContent = "Checking saved credentials…";
+  try {
+    const r = await api("admin/test", { pid, uid });
+    el.innerHTML = `<div class="stack"><strong>Connected · model list accessible</strong>
+    ${
+      r.balances
+        ? `<p>Account balance · ${Object.entries(r.balances)
+            .map(([k, v]) => esc(k) + " " + esc(v))
+            .join(
+              ", ",
+            )}</p>${r.available ? "" : '<p class="error">Insufficient credits</p>'}`
+        : ""
+    }
+    ${r.warning ? `<p class="error">${esc(r.warning)}</p>` : ""}
+    <details><summary>Models returned (${r.models.length})</summary>${r.models.map((m) => `<p>${esc(m)}</p>`).join("")}</details>
+    <small>No generation requested. Checked ${new Date().toLocaleTimeString()}</small></div>`;
+  } catch (err) {
+    el.textContent = "Check failed. " + err.message;
+  }
 }
 async function refresh() {
   me = await api("state");
@@ -266,9 +315,133 @@ function showLink(link) {
     `<p>Send this to the intended person only. It expires in 24 hours and works once. Redeeming a new link resets the password and signs out other sessions.</p><input readonly value="${esc(link)}" id="link">${btn("Copy link", "copy", "primary")}`,
   );
 }
+// The export remains in the administrator's browser. Only the confirmed total is posted.
+function parseReport(text) {
+  const rows = [];
+  let row = [],
+    value = "",
+    quoted = false;
+  text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n") + "\n";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted && text[i + 1] === '"') {
+        value += '"';
+        i++;
+      } else quoted = !quoted;
+    } else if (!quoted && (ch === "," || ch === "\n")) {
+      row.push(value.trim());
+      value = "";
+      if (ch === "\n") {
+        if (row.some(Boolean)) rows.push(row);
+        row = [];
+      }
+    } else value += ch;
+  }
+  if (
+    quoted ||
+    rows.length < 2 ||
+    rows[0].length < 2 ||
+    rows.some((r) => r.length !== rows[0].length)
+  )
+    throw Error(
+      "Use a comma-separated CSV with headers and consistent columns.",
+    );
+  return rows;
+}
+function chargeTotal(values) {
+  let sum = 0n;
+  for (let v of values) {
+    v = v.trim().replace(/^\$/, "");
+    if (!/^\d{1,10}(\.\d{1,12})?$/.test(v))
+      throw Error("Choose a column with non-negative USD charges.");
+    const [units, fraction = ""] = v.split(".");
+    sum += BigInt(units + fraction.padEnd(12, "0"));
+  }
+  return Number((sum + 999999n) / 1000000n) / 1e6;
+}
+async function loadReport(input) {
+  const form = $("reconcile"),
+    out = $("report");
+  out.replaceChildren();
+  form.elements.total.value = "";
+  const file = input.files[0];
+  if (!file) return;
+  if (file.size > 8e6) throw Error("Choose a CSV under 8 MB.");
+  const [header, ...rows] = parseReport(await file.text());
+  if (!input.isConnected || input.files[0] !== file) return;
+  const options = header
+    .map((h, i) => `<option value="${i}">${esc(h)}</option>`)
+    .join("");
+  out.innerHTML = `<label>Key name or ID column<select id="key-col"><option value="">Choose column</option>${options}</select></label>
+    <label>USD charge column<select id="cost-col"><option value="">Choose column</option>${options}</select></label>
+    <label>Key in report<select id="key-value"></select></label><small id="report-result"></small>`;
+  const key = $("key-col"),
+    cost = $("cost-col"),
+    which = $("key-value");
+  const update = () => {
+    form.elements.total.value = "";
+    const result = $("report-result");
+    result.textContent = "";
+    if (!key.value || !cost.value || !which.value) return;
+    if (key.value === cost.value) {
+      result.textContent = "Choose two different columns.";
+      return;
+    }
+    const lines = rows.filter((r) => r[key.value] === which.value);
+    const currency = header.findIndex((h) => /^(currency|币种|货币)$/i.test(h));
+    if (
+      currency >= 0 &&
+      lines.some((r) => r[currency].toUpperCase() !== "USD")
+    ) {
+      result.textContent = "Only USD rows are supported.";
+      return;
+    }
+    try {
+      const sum = chargeTotal(lines.map((r) => r[cost.value]));
+      form.elements.total.value = sum;
+      result.textContent = `${lines.length} matching rows · ${money(Math.round(sum * 1e6))}. Verify the key and date range before saving.`;
+    } catch (e) {
+      result.textContent = e.message;
+    }
+  };
+  key.onchange = () => {
+    const values = [...new Set(rows.map((r) => r[key.value]).filter(Boolean))];
+    which.replaceChildren(new Option("Choose a key", ""));
+    for (const v of values)
+      which.add(
+        new Option(
+          v.startsWith("sk-") ? v.slice(0, 5) + "…" + v.slice(-4) : v,
+          v,
+        ),
+      );
+    update();
+  };
+  cost.onchange = which.onchange = update;
+}
+
 async function click(action) {
   const [act, arg] = action.split(":"),
     id = +arg;
+  if (act === "probe") return testSaved(id);
+  if (act === "personal") return testSaved(+$("limit").elements.pid.value, id);
+  if (act === "reconcile") {
+    const pid = +$("limit").elements.pid.value;
+    const l = admin.limits.find((x) => x.uid === id && x.pid === pid);
+    return popup(
+      "Reconcile spending",
+      form(
+        "reconcile",
+        `<p>${esc(admin.users.find((u) => u.id === id).name)} · ${esc(admin.providers.find((p) => p.id === pid).name)}</p><p>Check the provider console for this person's cumulative USD charges. Saving replaces ${money(l.spent)} and clears any pending charge.</p>
+    <input type="hidden" name="uid" value="${id}"><input type="hidden" name="pid" value="${pid}"><input type="hidden" name="used" value="${l.used}"><input type="hidden" name="previous" value="${l.spent}">
+    <details><summary>Calculate from a CSV export</summary>
+    <p>Choose a full-period USD charge report with a separate column for the key name or ID. Unzip the report first. The CSV stays in this browser.</p>
+    <input id="report-file" type="file" accept=".csv"><div id="report" class="stack"></div></details>
+    ${field("Verified cumulative total in USD", "total", "number", 'min="0" step="0.000001"')}`,
+        "Confirm total",
+      ),
+    );
+  }
   if (act === "close") {
     modal.close();
     if (me?.welcome) await click("welcome");
@@ -337,7 +510,10 @@ async function click(action) {
   await refresh();
 }
 document.addEventListener("change", (e) => {
-  if (e.target.matches("#limit select")) choices();
+  if (e.target.id === "report-file")
+    loadReport(e.target).catch((err) => tell(err.message));
+  if (e.target.id === "billing-mode") billingInfo();
+  else if (e.target.matches("#limit select")) choices();
 });
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-act]");
@@ -375,6 +551,11 @@ document.addEventListener("submit", async (e) => {
     invite = "";
     modal.close();
     await refresh();
+    if (["limit", "reconcile"].includes(f.id) && $("limit")) {
+      $("limit").elements.uid.value = body.uid;
+      $("limit").elements.pid.value = body.pid;
+      choices();
+    }
     if (r.link) showLink(r.link);
     else if (tab === "Admin") tell("Saved");
   } catch (err) {

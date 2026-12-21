@@ -12,6 +12,7 @@ import httpx
 from aiohttp import web
 from fastapi import HTTPException
 
+import billing
 from db import check, db, reveal, token
 
 
@@ -69,48 +70,13 @@ async def tunnel(reader, writer):
 
 def allowed(c, uid, mid):
     row = c.execute(
-        """SELECT m.*,p.kind,p.url,p.secret,l.cap,l.spent,l.used,l.calls
+        """SELECT m.id,m.model,m.pid,p.kind,p.url,coalesce(b.secret,p.secret) AS secret,b.pending,b.mode,l.cap,l.spent,l.used,l.calls
         FROM models m JOIN providers p ON p.id=m.pid JOIN access a ON a.mid=m.id
-        JOIN limits_by_user l ON l.pid=p.id AND l.uid=a.uid WHERE a.uid=? AND m.id=?""",
+        JOIN limits_by_user l ON l.pid=p.id AND l.uid=a.uid LEFT JOIN billing b ON b.uid=a.uid AND b.pid=p.id WHERE a.uid=? AND m.id=?""",
         (uid, mid),
     ).fetchone()
     check(row, "Model access denied")
     return row
-
-
-def cost(m, inputs, outputs):
-    return (m["input"] * inputs + m["output"] * outputs + 999999) // 1000000
-
-
-def reserve(uid, mid, inputs, outputs):
-    with db() as c:
-        m = allowed(c, uid, mid)
-        hold = cost(m, inputs, outputs)
-        check(
-            m["used"] < m["calls"] and m["spent"] + hold <= m["cap"],
-            "Provider budget or request limit reached",
-            429,
-        )
-        c.execute(
-            "UPDATE limits_by_user SET spent=spent+?,used=used+1 WHERE uid=? AND pid=?",
-            (hold, uid, m["pid"]),
-        )
-        return m, hold
-
-
-def settle(uid, m, hold, usage):
-    if m["kind"] == "anthropic":
-        inputs = usage["input_tokens"] + usage.get("cache_read_input_tokens", 0)
-        inputs += 2 * usage.get("cache_creation_input_tokens", 0)
-        outputs = usage["output_tokens"]
-    else:
-        inputs, outputs = usage["prompt_tokens"], usage["completion_tokens"]
-    check(type(inputs) is int and type(outputs) is int and min(inputs, outputs) >= 0)
-    with db() as c:
-        c.execute(
-            "UPDATE limits_by_user SET spent=spent+? WHERE uid=? AND pid=?",
-            (cost(m, inputs, outputs) - hold, uid, m["pid"]),
-        )
 
 
 def validate(payload):
@@ -172,7 +138,20 @@ async def completion(uid, mid, model, payload):
     url = urlsplit(model["url"])
     ip = await public(url.hostname)
     path = url.path.rstrip("/") + ("/messages" if anthropic else "/chat/completions")
-    m, hold = reserve(uid, mid, len(raw) * 2 + 2048, maximum)
+    if billing.deepseek(model):
+        async with billing.deepseek_lock:
+            return await forward(uid, mid, ip, url, path, raw, anthropic)
+    return await forward(uid, mid, ip, url, path, raw, anthropic)
+
+
+async def forward(uid, mid, ip, url, path, raw, anthropic):
+    with db() as c:
+        m = allowed(c, uid, mid)
+        billing.ready(m)
+    mode = m["mode"]
+    if mode == "balance":
+        start = await billing.usd(m, public, before=True)
+    billing.reserve(uid, mid, allowed, m)
     secret = reveal(m["secret"])
     headers = {"host": url.hostname, "content-type": "application/json"}
     if anthropic:
@@ -186,20 +165,26 @@ async def completion(uid, mid, model, payload):
             content=raw,
             extensions={"sni_hostname": url.hostname},
         )
-    if 400 <= response.status_code < 500:
-        settle(
-            uid,
-            m,
-            hold,
-            dict(prompt_tokens=0, completion_tokens=0, input_tokens=0, output_tokens=0),
-        )
+    if mode != "requests" and 400 <= response.status_code < 500:
+        billing.settle(uid, m["pid"], 0)
     check(
         response.status_code == 200,
         f"Provider returned HTTP {response.status_code}",
         502,
     )
     result = response.json()
-    settle(uid, m, hold, result["usage"])
+    if mode == "balance":
+        for delay in (0.25, 0.75, 1.5):
+            await asyncio.sleep(delay)
+            end = await billing.usd(m, public)
+            if end != start:
+                break
+        if end < start:
+            billing.settle(uid, m["pid"], start - end)
+    elif mode == "reported":
+        charge = result.get("usage", {}).get("cost")
+        if charge is not None:
+            billing.settle(uid, m["pid"], billing.micros(charge))
     check(secret not in response.text)
     return result
 
@@ -224,7 +209,7 @@ async def run_box(uid, mid, job):
             msg = (
                 exc.detail
                 if isinstance(exc, HTTPException)
-                else "Provider request failed. Check connection and pricing."
+                else "Provider request failed. Check connection and usage."
             )
             error[:] = [msg]
             return web.json_response(
