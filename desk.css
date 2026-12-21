@@ -380,3 +380,28 @@ pre {
 dialog h2 {
   overflow-wrap: anywhere;
 }
+.model-picker {
+  min-width: 0;
+}
+.model-list {
+  max-height: 245px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+}
+.model-list label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 6px;
+  cursor: pointer;
+}
+.model-list label[hidden] {
+  display: none;
+}
+.model-list label:hover {
+  background: var(--soft);
+}
+.model-list input {
+  flex-shrink: 0;
+}

@@ -1,5 +1,9 @@
 # Development log
 
+## 0.4.0
+
+Replaced manual model entry with automatic provider discovery. The People settings filter model names while preserving selections. Refreshes add new IDs without changing permissions.
+
 ## 0.3.0
 
 Moved allowances into People settings and the invitation dialog. DeepSeek project credit mode relies on provider enforcement and stops a worker after an explicit credit refusal.

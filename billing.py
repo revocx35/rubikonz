@@ -2,7 +2,7 @@
 
 import asyncio
 from decimal import Decimal, InvalidOperation, ROUND_UP
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -84,20 +84,47 @@ async def balance(p, public):
     return balances, info.get("is_available") is True
 
 
-async def probe(p, public):
+async def discover_models(p, public):
     path = "/models" if deepseek(p) else urlsplit(p["url"]).path.rstrip("/") + "/models"
-    data = await metadata(p, path, public)
-    check(
-        isinstance(data.get("data"), list),
-        "This endpoint did not return a model list.",
-        502,
-    )
-    models = [
-        m["id"][:150]
-        for m in data["data"]
-        if isinstance(m, dict) and isinstance(m.get("id"), str)
-    ]
-    result = {"ok": True, "models": models[:100]}
+    models = {}
+    cursors = set()
+    query = ""
+    for _ in range(20):
+        data = await metadata(p, path + query, public)
+        check(
+            isinstance(data.get("data"), list),
+            "This endpoint did not return a model list.",
+            502,
+        )
+        for item in data["data"]:
+            name = item.get("id") if isinstance(item, dict) else None
+            if (
+                isinstance(name, str)
+                and name.strip() == name
+                and 0 < len(name) <= 512
+                and name.isprintable()
+            ):
+                models[name] = None
+        check(len(models) <= 10000, "Model list too large.", 502)
+        if not data.get("has_more"):
+            return list(models)
+        cursor = data.get("last_id")
+        check(
+            isinstance(cursor, str) and cursor and cursor not in cursors,
+            "Invalid model list cursor.",
+            502,
+        )
+        cursors.add(cursor)
+        query = "?" + urlencode(
+            {"after_id" if p["kind"] == "anthropic" else "after": cursor}
+        )
+    check(False, "Model list pagination limit reached.", 502)
+
+
+async def probe(p, public):
+    async with asyncio.timeout(25):
+        models = await discover_models(p, public)
+    result = {"ok": True, "models": models}
     if deepseek(p):
         result["balances"], result["available"] = await balance(p, public)
         path = urlsplit(p["url"]).path.rstrip("/")

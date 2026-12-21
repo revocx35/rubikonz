@@ -5,9 +5,9 @@ An invitation-only homework desk with a private Hermes worker for each active st
 ## First use
 
 1. Open the homepage and choose an administrator name and a password of at least 12 characters. Whoever completes setup first becomes administrator. After that, only invitations can create accounts.
-2. Under **Admin**, add an OpenAI Chat Completions or Anthropic Messages connection. Include the API version in the HTTPS base URL where applicable. Use **Test connection** to check the saved key and view model IDs. Save the exact model ID. The check reads metadata without requesting a generation. Some compatible providers may lack a model-list endpoint.
+2. Under **Admin**, add an OpenAI Chat Completions or Anthropic Messages connection. Include the API version in the HTTPS base URL where applicable. Models import on save, startup and hourly refresh. **Test connection** checks the saved key and imports new IDs immediately. Existing models and access assignments are retained. The check reads metadata without requesting a generation. Some compatible providers may lack a model-list endpoint.
 3. In **Admin → People**, create an invitation. New accounts start without model access. Configure the allowance in the invitation dialog before sharing the link, or open the gear beside the name later. Copy the private link before closing and send it directly to that person. Links expire after 24 hours. A replacement link resets the password when redeemed.
-4. In the person's settings, choose a provider and billing mode, check the allowed models and save. Repeat for each connection. The administrator needs an allowance to run Hermes too. Accepting an invitation preserves the administrator's choices.
+4. In the person's settings, choose a provider and billing mode, search for the models you want to allow, check them and save. Filtering keeps checked items selected. New models start unchecked. Repeat for each connection. The administrator needs an allowance to run Hermes too. Accepting an invitation preserves the administrator's choices.
 5. Add instructions or a text-based PDF, TXT, MD or CSV. Select **Run**, choose a model and review the result. Use **Request changes** for revisions. **Mark finished here** records a local decision only.
 
 ### Accounting

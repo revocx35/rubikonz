@@ -194,10 +194,6 @@ async function job(id) {
   );
 }
 function administration() {
-  const providers = admin.providers
-    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
-    .join("");
-  const select = `<label>Provider<select name="pid" required>${providers}</select></label>`;
   return `<h1>Administration</h1><div class="grid admin"><div class="stack">
     <section class="card stack"><h2>People</h2>
     ${admin.users.map(personRow).join("")}
@@ -206,14 +202,11 @@ function administration() {
     ${admin.providers
       .map(
         (p) =>
-          `<div class="rule stack"><div class="bar"><b>${esc(p.name)}</b>${btn("Test connection", "probe:" + p.id)}</div><small>${esc(p.kind)} · ${esc(p.url)}</small><div id="check-${p.id}" aria-live="polite"></div>${admin.models
-            .filter((m) => m.pid === p.id)
-            .map((m) => `<p>${esc(m.model)}</p>`)
-            .join("")}</div>`,
+          `<div class="rule stack"><div class="bar"><b>${esc(p.name)}</b>${btn("Test connection", "probe:" + p.id)}</div><small>${esc(p.kind)} · ${esc(p.url)}</small><div id="check-${p.id}" aria-live="polite"></div><div id="catalog-${p.id}">${catalog(p.id)}</div></div>`,
       )
       .join("")}
     <details><summary>Add connection or replace key</summary>${form("provider", field("Provider name", "name") + '<label>Format<select name="kind"><option value="openai">OpenAI chat completions</option><option value="anthropic">Anthropic messages</option></select></label>' + field("Base URL including version", "url", "url", 'placeholder="https://api.example.com/v1"') + field("API key", "secret", "password", 'autocomplete="off"'), "Save connection")}</details>
-    ${providers ? form("model", select + field("Exact model ID", "name"), "Save model") : ""}</section>
+    <small>Models import when you save or test a connection and refresh hourly. Grant access in People.</small></section>
     <section class="card stack"><h2>Google Classroom</h2><p>Use a Google web OAuth client with Classroom and Drive APIs enabled. Changing it disconnects current accounts.</p><small>Redirect URI</small><code>${esc(admin.callback)}</code>
     ${form("google", field("Client ID", "client") + field("Client secret", "secret", "password"), "Save Google connection")}</section></div></div>`;
 }
@@ -256,6 +249,48 @@ function personSettings(uid, link = "", pid = null, saved = false) {
   modal.scrollTop = 0;
 }
 
+function catalog(pid) {
+  const models = admin.models.filter((m) => m.pid === pid);
+  return models.length
+    ? `<details><summary>Models (${models.length})</summary><div class="model-list">${models.map((m) => `<p>${esc(m.model)}</p>`).join("")}</div></details>`
+    : "<small>No models imported. Test the connection to retry.</small>";
+}
+function renderModels(pid, selected) {
+  $("model-list").innerHTML = admin.models
+    .filter((m) => m.pid === pid)
+    .map(
+      (m) =>
+        `<label><input name="models" type="checkbox" value="${m.id}" ${selected.has(m.id) ? "checked" : ""}> ${esc(m.model)}</label>`,
+    )
+    .join("");
+  filterModels();
+}
+function filterModels() {
+  const search = $("model-search");
+  const query = search.value.trim().toLowerCase();
+  const list = $("model-list");
+  let matches = 0,
+    checked = 0;
+  for (const row of list.children) {
+    row.hidden = !row.textContent.toLowerCase().includes(query);
+    if (!row.hidden) matches++;
+    if (row.firstElementChild.checked) checked++;
+  }
+  $("selected-count").textContent =
+    checked + " of " + list.children.length + " selected";
+  $("model-empty").textContent = matches
+    ? ""
+    : list.children.length
+      ? "No matching models."
+      : "No models imported yet. Test this connection to retry.";
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "model-search" || e.target.matches("#model-list input"))
+    filterModels();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.id === "model-search" && e.key === "Enter") e.preventDefault();
+});
 function choices() {
   const f = $("limit");
   if (!f) return;
@@ -275,15 +310,16 @@ function choices() {
     <p id="billing-info"></p>
     <div id="budget">${field("Budget in USD", "cap", "number", 'min="0" step="0.000001" value="' + (l?.cap || 0) / 1e6 + '"')}</div>
     <div id="request-cap">${field("Maximum requests", "calls", "number", 'min="0" value="' + (l?.calls ?? 100) + '"')}</div>
-    <b>Allowed models</b>${
-      admin.models
-        .filter((m) => m.pid === pid)
-        .map(
-          (m) =>
-            `<label><input name="models" type="checkbox" value="${m.id}" ${admin.access.some((a) => a.uid === uid && a.mid === m.id) ? "checked" : ""}> ${esc(m.model)}</label>`,
-        )
-        .join("") || "<small>Add a model first.</small>"
-    }`;
+    <div class="model-picker">
+      <div class="bar"><label for="model-search">Allowed models</label><small id="selected-count"></small></div>
+      <input type="search" id="model-search" autocomplete="off" placeholder="Search models">
+      <div class="model-list" id="model-list"></div>
+      <small id="model-empty" role="status"></small>
+    </div>`;
+  const selected = new Set(
+    admin.access.filter((a) => a.uid === uid).map((a) => a.mid),
+  );
+  renderModels(pid, selected);
   $("billing-mode").value = l?.mode || "";
   billingInfo();
   if (l && (l.pending || ["balance", "reported"].includes(l.mode)))
@@ -316,7 +352,17 @@ async function testSaved(pid, uid) {
   el.textContent = "Checking saved credentials…";
   try {
     const r = await api("admin/test", { pid, uid });
-    el.innerHTML = `<div class="stack"><strong>Connected · model list accessible</strong>
+    const updated = await api("admin");
+    if (!updated || !el.isConnected) return;
+    admin.models = updated.models;
+    if ($("catalog-" + pid)) $("catalog-" + pid).innerHTML = catalog(pid);
+    if ($("limit") && modal.open && +$("limit").elements.pid.value === pid) {
+      const current = new Set(
+        new FormData($("limit")).getAll("models").map(Number),
+      );
+      renderModels(pid, current);
+    }
+    el.innerHTML = `<div class="stack"><strong>Connected · ${r.models.length} found · ${r.added || 0} added</strong>
     ${
       r.balances
         ? `<p>Account balance · ${Object.entries(r.balances)
@@ -327,7 +373,8 @@ async function testSaved(pid, uid) {
         : ""
     }
     ${r.warning ? `<p class="error">${esc(r.warning)}</p>` : ""}
-    <details><summary>Models returned (${r.models.length})</summary>${r.models.map((m) => `<p>${esc(m)}</p>`).join("")}</details>
+
+    ${uid ? `<details><summary>Models returned by this key</summary><div class="model-list">${r.models.map((m) => `<p>${esc(m)}</p>`).join("")}</div></details>` : ""}
     <small>No generation requested. Checked ${new Date().toLocaleTimeString()}</small></div>`;
   } catch (err) {
     el.textContent = "Check failed. " + err.message;
@@ -589,7 +636,13 @@ document.addEventListener("submit", async (e) => {
     if (["limit", "reconcile"].includes(f.id))
       personSettings(+body.uid, link, +body.pid, true);
     else if (r.link) personSettings(r.uid, r.link);
-    else if (tab === "Admin") tell("Saved");
+    else if (tab === "Admin" && !r.warning)
+      tell(
+        f.id === "provider"
+          ? `Saved · ${r.found} models found · ${r.added} added`
+          : "Saved",
+      );
+    if (r.warning) tell("Saved. Model discovery failed. " + r.warning);
   } catch (err) {
     tell(err.message);
   } finally {

@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import io
 import os
-import re
 import sqlite3
 import time
 from collections import deque
@@ -40,6 +39,57 @@ async def sync(uid):
         syncing.discard(uid)
 
 
+def connection(c, pid, uid=None):
+    p = c.execute(
+        """SELECT p.id,p.url,p.kind,coalesce(b.secret,p.secret) AS secret
+            FROM providers p LEFT JOIN billing b ON b.pid=p.id AND b.uid=? WHERE p.id=?""",
+        (uid, pid),
+    ).fetchone()
+    check(p, "Connection not found.", 404)
+    return p
+
+
+def import_models(p, models, uid=None):
+    with db() as c:
+        check(
+            connection(c, p["id"], uid)["secret"] == p["secret"],
+            "Connection changed. Try again.",
+            409,
+        )
+        # Never change access or the IDs of models already assigned to users.
+        result = c.executemany(
+            "INSERT OR IGNORE INTO models(pid,model) VALUES(?,?)",
+            [(p["id"], name) for name in models],
+        )
+        return result.rowcount
+
+
+async def sync_models(pid, uid=None):
+    with db() as c:
+        p = connection(c, pid, uid)
+    try:
+        async with asyncio.timeout(25):
+            names = await billing.discover_models(p, public)
+        return dict(ok=True, added=import_models(p, names, uid), found=len(names))
+    except (HTTPException, TimeoutError) as exc:
+        return dict(
+            ok=True,
+            warning=exc.detail
+            if isinstance(exc, HTTPException)
+            else "Model discovery timed out.",
+        )
+
+
+async def refresh_catalog():
+    while True:
+        with db() as c:
+            providers = c.execute("SELECT id FROM providers").fetchall()
+        for provider in providers:
+            with suppress(Exception):
+                await sync_models(provider["id"])
+        await asyncio.sleep(3600)
+
+
 async def scheduled():
     while True:
         await asyncio.sleep(3600)
@@ -66,10 +116,11 @@ async def lifespan(app):
                 "Interrupted. Check Classroom before retrying an upload.",
             )
     clock = asyncio.create_task(scheduled())
+    catalog = asyncio.create_task(refresh_catalog())
     try:
         yield
     finally:
-        pending = [clock, *tasks.values()]
+        pending = [clock, catalog, *tasks.values()]
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -290,7 +341,9 @@ def dashboard(request: Request):
                 dict(p, deepseek=billing.deepseek(p))
                 for p in rows(c, "SELECT id,name,kind,url FROM providers")
             ],
-            models=rows(c, "SELECT id,pid,model FROM models"),
+            models=rows(
+                c, "SELECT id,pid,model FROM models ORDER BY model COLLATE NOCASE"
+            ),
             access=rows(c, "SELECT * FROM access"),
             limits=rows(
                 c,
@@ -304,17 +357,24 @@ def dashboard(request: Request):
 async def test_connection(request: Request, data: dict):
     with db() as c:
         identity(c, request, True)
-        p = c.execute(
-            """SELECT p.url,p.kind,coalesce(b.secret,p.secret) AS secret
-            FROM providers p LEFT JOIN billing b ON b.pid=p.id AND b.uid=? WHERE p.id=?""",
-            (data.get("uid"), data["pid"]),
-        ).fetchone()
-        check(p, "Connection not found.", 404)
-    return await billing.probe(p, public)
+        uid = data.get("uid")
+        p = connection(c, data["pid"], uid)
+    result = await billing.probe(p, public)
+    result["added"] = import_models(p, result["models"], uid)
+    return result
 
 
 @app.post("/admin/{action}")
-def configure(request: Request, action: str, data: dict):
+async def configure(request: Request, action: str, data: dict):
+    result = save_configuration(request, action, data)
+    if action == "provider":
+        return await sync_models(result["pid"])
+    if action == "limit" and data.get("userkey", "").strip() and not data.get("shared"):
+        return await sync_models(int(data["pid"]), int(data["uid"]))
+    return result
+
+
+def save_configuration(request, action, data):
     with db() as c:
         identity(c, request, True)
         name = str(data.get("name", "")).strip()
@@ -373,18 +433,10 @@ def configure(request: Request, action: str, data: dict):
                 "Use a new name for a different endpoint.",
                 409,
             )
-        elif action == "model":
-            check(
-                re.fullmatch(r"[\w.:/@-]{1,160}", name)
-                and c.execute(
-                    "SELECT 1 FROM providers WHERE id=?", (data["pid"],)
-                ).fetchone(),
-                "Check model ID.",
-                400,
-            )
-            c.execute(
-                "INSERT OR IGNORE INTO models(pid,model) VALUES(?,?)",
-                (data["pid"], name),
+            return dict(
+                pid=c.execute(
+                    "SELECT id FROM providers WHERE name=?", (name,)
+                ).fetchone()[0]
             )
         elif action == "reconcile":
             uid, pid = int(data["uid"]), int(data["pid"])

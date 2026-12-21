@@ -12,8 +12,15 @@ import httpx
 import main
 
 
+discover_models = billing.discover_models
+
+
 @pytest.fixture()
 def desk(tmp_path, monkeypatch):
+    async def fake_models(p, public):
+        return ["deepseek-example"] if billing.deepseek(p) else ["demo", "other"]
+
+    monkeypatch.setattr(billing, "discover_models", fake_models)
     previous = db.root
     monkeypatch.setattr(db, "root", tmp_path)
     with (
@@ -87,8 +94,6 @@ def seed(desk):
         ),
     )
     assert "test-provider-key" not in desk.get("/admin").text
-    post(desk, "admin/model", dict(pid=1, name="demo"))
-    post(desk, "admin/model", dict(pid=1, name="other"))
     post(desk, "admin/invite", dict(name="student"))
     for uid, cap in [(1, 6), (2, 3)]:
         post(
@@ -244,7 +249,6 @@ def deepseek_setup(desk):
             secret="shared-fake-key",
         ),
     )
-    post(desk, "admin/model", dict(pid=1, name="deepseek-example"))
     post(
         desk,
         "admin/limit",
@@ -269,6 +273,7 @@ async def fake_dns(host):
 
 def test_probe_does_not_expose_keys(desk, monkeypatch):
     deepseek_setup(desk)
+    monkeypatch.setattr(billing, "discover_models", discover_models)
     monkeypatch.setattr(main, "public", fake_dns)
     keys = []
 
@@ -408,3 +413,49 @@ def test_credit_mode_requires_deepseek(desk):
         ).status_code
         == 400
     )
+
+
+def test_model_import_preserves_access(desk, monkeypatch):
+    seed(desk)
+    initial = desk.get("/admin").json()
+    assert [m["model"] for m in initial["models"]] == ["demo", "other"]
+
+    async def changed(p, public):
+        return ["demo", "new/model", "new/model"]
+
+    monkeypatch.setattr(billing, "discover_models", changed)
+    assert post(desk, "admin/test", {"pid": 1})["added"] == 1
+    assert post(desk, "admin/test", {"pid": 1})["added"] == 0
+    updated = desk.get("/admin").json()
+    assert len(updated["models"]) == 3
+    assert updated["access"] == initial["access"]
+    assert all(m in updated["models"] for m in initial["models"])
+    assert [m["model"] for m in desk.get("/state").json()["models"]] == ["demo"]
+
+    async def fail(p, public):
+        raise HTTPException(502, "Unable to load models.")
+
+    monkeypatch.setattr(billing, "discover_models", fail)
+    assert asyncio.run(main.sync_models(1))["warning"]
+    assert desk.get("/admin").json()["models"] == updated["models"]
+
+
+def test_paginated_models(monkeypatch):
+    async def page(p, path, public):
+        if path == "/v1/models":
+            return {
+                "data": [{"id": "m" + str(i)} for i in range(120)],
+                "has_more": True,
+                "last_id": "m119",
+            }
+        assert path == "/v1/models?after_id=m119"
+        return {
+            "data": [{"id": "m119"}, {"id": "last"}, {"id": None}],
+            "has_more": False,
+        }
+
+    monkeypatch.setattr(billing, "metadata", page)
+    result = asyncio.run(
+        discover_models(dict(url="https://example.org/v1", kind="anthropic"), None)
+    )
+    assert len(result) == 121 and result[-1] == "last"
