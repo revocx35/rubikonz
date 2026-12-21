@@ -110,7 +110,7 @@ async def probe(p, public):
 
 def ready(m):
     check(
-        m["mode"] in ("balance", "reported", "requests"),
+        m["mode"] in ("balance", "reported", "requests", "credits"),
         "Choose a billing mode in Admin first.",
         409,
     )
@@ -120,7 +120,9 @@ def ready(m):
         409,
     )
     check(
-        m["used"] < m["calls"] and (m["mode"] == "requests" or m["spent"] < m["cap"]),
+        m["mode"] == "credits"
+        or m["used"] < m["calls"]
+        and (m["mode"] == "requests" or m["spent"] < m["cap"]),
         "Provider budget or request limit reached.",
         429,
     )
@@ -139,7 +141,7 @@ def reserve(uid, mid, allowed, expected):
             "UPDATE limits_by_user SET used=used+1 WHERE uid=? AND pid=?",
             (uid, m["pid"]),
         )
-        if m["mode"] != "requests":
+        if m["mode"] in ("balance", "reported"):
             c.execute(
                 "UPDATE billing SET pending=1 WHERE uid=? AND pid=?", (uid, m["pid"])
             )

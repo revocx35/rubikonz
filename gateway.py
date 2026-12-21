@@ -165,8 +165,26 @@ async def forward(uid, mid, ip, url, path, raw, anthropic):
             content=raw,
             extensions={"sni_hostname": url.hostname},
         )
-    if mode != "requests" and 400 <= response.status_code < 500:
+    if mode in ("reported", "balance") and 400 <= response.status_code < 500:
         billing.settle(uid, m["pid"], 0)
+    if mode == "credits" and response.status_code in (400, 402, 403, 429):
+        code = None
+        with suppress(ValueError, AttributeError):
+            error = response.json().get("error", {})
+            code = error.get("code") or error.get("type")
+        if response.status_code == 402 or code in (
+            "insufficient_quota",
+            "insufficient_balance",
+            "billing_hard_limit_reached",
+            "project_budget_exceeded",
+            "project_spending_limit_exceeded",
+        ):
+            raise HTTPException(
+                402,
+                "DeepSeek credits or project budget exhausted. Retry after the limit resets or funds are added.",
+            )
+        if response.status_code == 429:
+            raise HTTPException(429, "DeepSeek rate limit reached. Try again later.")
     check(
         response.status_code == 200,
         f"Provider returned HTTP {response.status_code}",
@@ -195,6 +213,7 @@ async def run_box(uid, mid, job):
     capability = token()
     error = []
     lock = asyncio.Lock()
+    exhausted = asyncio.Event()
 
     async def handle(req):
         try:
@@ -203,7 +222,15 @@ async def run_box(uid, mid, job):
                 or req.headers.get("x-api-key") == capability
             )
             async with lock:
-                result = await completion(uid, mid, model, await req.json())
+                if exhausted.is_set():
+                    raise HTTPException(402, error[-1])
+                try:
+                    result = await completion(uid, mid, model, await req.json())
+                except HTTPException as exc:
+                    if exc.status_code == 402:
+                        error[:] = [exc.detail]
+                        exhausted.set()
+                    raise
             return web.json_response(result)
         except Exception as exc:
             msg = (
@@ -265,7 +292,20 @@ async def run_box(uid, mid, job):
             data = json.dumps(
                 dict(job, model=model["model"], kind=model["kind"], token=capability)
             ).encode()
-            out, _ = await asyncio.wait_for(proc.communicate(data), timeout=600)
+            communication = asyncio.create_task(proc.communicate(data))
+            stopped = asyncio.create_task(exhausted.wait())
+            try:
+                async with asyncio.timeout(600):
+                    await asyncio.wait(
+                        [communication, stopped], return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if exhausted.is_set():
+                        raise ValueError(error[-1])
+                    out, _ = await communication
+            finally:
+                stopped.cancel()
+                communication.cancel()
+                await asyncio.gather(stopped, communication, return_exceptions=True)
             for line in reversed(out.splitlines()):
                 if line.startswith(b"RZ_RESULT=") and proc.returncode == 0:
                     answer = json.loads(line[10:])

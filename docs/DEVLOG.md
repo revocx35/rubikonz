@@ -1,5 +1,9 @@
 # Development log
 
+## 0.3.0
+
+Moved allowances into People settings and the invitation dialog. DeepSeek project credit mode relies on provider enforcement and stops a worker after an explicit credit refusal.
+
 ## 0.2.0
 
 Added saved connection tests, encrypted user-specific keys, DeepSeek balance tracking, provider-reported charges, request-only limits and CSV reconciliation. Removed fixed token rates from the UI and gateway. Existing allowances require an explicit billing selection.

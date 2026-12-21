@@ -70,6 +70,27 @@ async def smoke():
         assert "Demo draft" in answer, answer[:100]
         print(kind, "passed")
 
+    attempts = 0
+
+    async def denied(self, url, **options):
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(402, json={"error": {"message": "Insufficient balance"}})
+
+    httpx.AsyncClient.post = denied
+    with db() as c:
+        c.execute("UPDATE billing SET mode='credits' WHERE uid=9001")
+        c.execute("UPDATE providers SET url='https://api.deepseek.com/v1' WHERE id=1")
+    try:
+        await asyncio.wait_for(
+            gateway.run_box(9001, 1, dict(prompt="Test credit refusal", file="")), 45
+        )
+    except ValueError as e:
+        assert "budget exhausted" in str(e) and attempts == 1
+    else:
+        raise AssertionError("Expected credit exhaustion")
+    print("Credit exhaustion stopped the run after one simulated request")
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:

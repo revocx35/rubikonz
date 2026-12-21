@@ -337,7 +337,7 @@ def configure(request: Request, action: str, data: dict):
                 "UPDATE users SET invite=?,expires=? WHERE id=?",
                 (digest(key), time.time() + 86400, uid),
             )
-            return dict(link=origin + "/#" + key)
+            return dict(uid=uid, link=origin + "/#" + key)
         elif action == "google":
             check(
                 data["client"].endswith(".apps.googleusercontent.com")
@@ -416,7 +416,7 @@ def configure(request: Request, action: str, data: dict):
             mode = data.get("mode")
             check(
                 mode in ("requests", "reported")
-                or (mode == "balance" and billing.deepseek(p)),
+                or (mode in ("balance", "credits") and billing.deepseek(p)),
                 "Select a billing mode.",
                 400,
             )
@@ -434,12 +434,17 @@ def configure(request: Request, action: str, data: dict):
                 ON CONFLICT(uid,pid) DO UPDATE SET mode=excluded.mode,secret=excluded.secret""",
                 (uid, pid, mode, secret),
             )
-            calls = int(data["calls"])
+            calls = 0 if mode == "credits" else int(data["calls"])
             check(0 <= calls <= 10000000, "Check request limit.", 400)
             c.execute(
                 """INSERT INTO limits_by_user(uid,pid,cap,calls) VALUES(?,?,?,?)
             ON CONFLICT(uid,pid) DO UPDATE SET cap=excluded.cap,calls=excluded.calls""",
-                (uid, pid, billing.micros(data.get("cap", 0)), calls),
+                (
+                    uid,
+                    pid,
+                    0 if mode == "credits" else billing.micros(data.get("cap", 0)),
+                    calls,
+                ),
             )
             c.execute(
                 "DELETE FROM access WHERE uid=? AND mid IN (SELECT id FROM models WHERE pid=?)",

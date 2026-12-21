@@ -355,3 +355,28 @@ pre {
     flex: 1;
   }
 }
+.person {
+  flex-wrap: nowrap;
+}
+.person > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.person small {
+  display: block;
+  margin-top: 4px;
+}
+.gear {
+  padding: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.invite-box {
+  background: var(--soft);
+  border-radius: 14px;
+  padding: 16px;
+  gap: 10px;
+}
+dialog h2 {
+  overflow-wrap: anywhere;
+}

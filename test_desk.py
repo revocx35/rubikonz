@@ -336,3 +336,75 @@ def test_balance_accounting(desk, monkeypatch, end):
     )
     l = desk.get("/admin").json()["limits"][0]
     assert l["spent"] == 1002 and not l["pending"]
+
+
+@pytest.mark.parametrize("configure_first", [False, True])
+def test_invite_access_is_explicit(desk, configure_first):
+    deepseek_setup(desk)
+    invitation = post(desk, "admin/invite", {"name": "new person"})
+    uid = invitation["uid"]
+    assert not any(x["uid"] == uid for x in desk.get("/admin").json()["limits"])
+    if configure_first:
+        post(
+            desk,
+            "admin/limit",
+            dict(uid=uid, pid=1, models=[1], mode="credits", userkey="project-key"),
+        )
+    with client() as student:
+        post(student, "auth", credentials("", invitation["link"].split("#")[1]))
+        state = student.get("/state").json()
+        if configure_first:
+            assert [m["id"] for m in state["models"]] == [1]
+            assert state["budgets"][0]["mode"] == "credits"
+            assert "project-key" not in str(state)
+        else:
+            assert state["models"] == state["budgets"] == []
+            assert student.post("/upload", data=dict(title="A", prompt="B")).is_success
+            assert student.post("/do/run", json=dict(id=1, mid=1)).status_code == 403
+
+
+def test_deepseek_credit_limit(desk, monkeypatch):
+    deepseek_setup(desk)
+    post(desk, "admin/limit", dict(uid=1, pid=1, models=[1], mode="credits"))
+    with db.db() as c:
+        model = gateway.allowed(c, 1, 1)
+    statuses = iter([200, 402, 429, 403, 200])
+
+    async def send(self, url, **kw):
+        assert kw["headers"]["authorization"] == "Bearer personal-fake-key"
+        status = next(statuses)
+        return httpx.Response(
+            status,
+            json={"error": {"code": "project_budget_exceeded"}}
+            if status == 403
+            else {},
+        )
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Credit mode must not measure account balances")
+
+    monkeypatch.setattr(gateway, "public", fake_dns)
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    monkeypatch.setattr(httpx.AsyncClient, "get", unexpected)
+
+    async def run():
+        await gateway.completion(1, 1, model, {"model": model["model"]})
+
+    asyncio.run(run())
+    for expected in (402, 429, 402):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(run())
+        assert e.value.status_code == expected
+    asyncio.run(run())
+    row = desk.get("/state").json()["budgets"][0]
+    assert row["used"] == 5 and row["spent"] == 0 and not row["pending"]
+
+
+def test_credit_mode_requires_deepseek(desk):
+    seed(desk)
+    assert (
+        desk.post(
+            "/admin/limit", json=dict(uid=1, pid=1, models=[1], mode="credits")
+        ).status_code
+        == 400
+    )

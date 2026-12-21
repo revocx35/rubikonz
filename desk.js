@@ -141,8 +141,8 @@ const date = (n) =>
   });
 const usage = (
   b,
-) => `<div class="stack"><div class="bar"><strong>${esc(b.name)}</strong><small>${b.used} / ${b.calls} requests</small></div>
-${b.mode === "requests" ? "<small>Request limit only</small>" : b.mode ? `<small>${b.mode === "balance" ? "Estimated from balance" : "Provider cost"} · ${money(b.spent)} / ${money(b.cap)}</small><progress value="${b.spent}" max="${b.cap || 1}"></progress>` : "<small>Choose billing in Admin</small>"}
+) => `<div class="stack"><div class="bar"><strong>${esc(b.name)}</strong><small>${b.used}${b.mode === "credits" ? "" : " / " + b.calls} requests</small></div>
+${b.mode === "credits" ? "<small>DeepSeek project limit</small>" : b.mode === "requests" ? "<small>Request limit only</small>" : b.mode ? `<small>${b.mode === "balance" ? "Estimated from balance" : "Provider cost"} · ${money(b.spent)} / ${money(b.cap)}</small><progress value="${b.spent}" max="${b.cap || 1}"></progress>` : "<small>Choose billing in Admin</small>"}
 ${b.pending ? '<p class="error">Paused until an administrator confirms the charge.</p>' : ""}</div>`;
 function modelSelect() {
   return me.models.length
@@ -158,10 +158,10 @@ function desk() {
   const review = me.jobs.filter((j) => j.status === "Review").length;
   return `<div class="bar"><div class="stack"><div class="eyebrow">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</div><h1>My desk</h1></div>${btn("＋ Add assignment", "upload", "primary")}</div>
   <div class="grid"><div class="stack">
-    <div class="card hero stack">${art}<div class="eyebrow">Hermes · ${me.busy ? "Running" : "Ready"}</div>
+    <div class="card hero stack">${art}<div class="eyebrow">Hermes · ${me.busy ? "Running" : me.models.length ? "Ready" : "Access pending"}</div>
     <h2>${me.busy ? "Working on your draft" : next ? "Next up" : "What are we working on?"}</h2>
-    <p>${me.busy ? "You can leave this page and return when the draft is ready." : next ? esc(next.title) : "Add an assignment or choose one to review below."}</p>
-    <div class="flex">${me.busy ? "" : btn("▶ &nbsp; Run", "start:" + (next?.id || 0), "primary")}${me.connected ? btn("Find assignments", "discover") : ""}</div></div>
+    <p>${!me.models.length ? "An administrator needs to enable model access before you can run Hermes." : me.busy ? "You can leave this page and return when the draft is ready." : next ? esc(next.title) : "Add an assignment or choose one to review below."}</p>
+    <div class="flex">${me.busy || !me.models.length ? "" : btn("▶ &nbsp; Run", "start:" + (next?.id || 0), "primary")}${me.connected ? btn("Find assignments", "discover") : ""}</div></div>
     <section class="card stack"><div class="bar"><h3>Assignments</h3><small>${review} to review</small></div>
     <div>${me.jobs.map((j) => `<button class="row" data-act="job:${j.id}"><span><strong>${esc(j.title)}</strong><small>${j.linked ? "Classroom" : "Manual"} · ${date(j.created)}</small></span><span class="tag ${j.status}">${j.status}</span> ›</button>`).join("") || `<div class="empty stack"><span class="mark">＋</span><h3>Your desk is clear</h3><p>Upload a file or paste instructions to get started.</p>${btn("Add your first assignment", "upload")}</div>`}</div></section>
     </div><aside class="stack"><section class="card stack"><h3>Usage</h3>${me.budgets.map(usage).join("") || "<p>Your provider allowances will appear here.</p>"}${me.admin ? btn("Manage access", "Admin") : ""}</section>
@@ -187,7 +187,7 @@ async function job(id) {
     ${d.answer ? `<pre>${esc(d.answer)}</pre><a class="btn" href="/pdf/${id}">Download PDF ↓</a>` : ""}
     ${j.status === "Failed" ? '<p class="error">' + esc(j.latest) + "</p>" : ""}
     ${["Queued", "Discovered", "Failed"].includes(j.status) ? btn(j.status === "Discovered" ? "Review and queue" : "Edit instructions", "edit") : ""}
-    ${["Queued", "Failed", "Review"].includes(j.status) ? btn(d.answer ? "Request changes" : "Run Hermes", "start:" + id, "primary") : ""}
+    ${me.models.length && ["Queued", "Failed", "Review"].includes(j.status) ? btn(d.answer ? "Request changes" : "Run Hermes", "start:" + id, "primary") : ""}
     ${me.connected && j.linked && j.status === "Review" ? btn("Attach draft to Classroom", "attach:" + id) : ""}
     ${["Review", "Attached"].includes(j.status) ? btn("Mark finished here", "finish:" + id) : ""}
     <details><summary>Activity</summary>${d.events.map((e) => "<p>" + date(e.created) + " · " + esc(e.message) + "</p>").join("")}</details>`,
@@ -197,16 +197,11 @@ function administration() {
   const providers = admin.providers
     .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
     .join("");
-  const people = admin.users
-    .map((u) => `<option value="${u.id}">${esc(u.name)}</option>`)
-    .join("");
   const select = `<label>Provider<select name="pid" required>${providers}</select></label>`;
   return `<h1>Administration</h1><div class="grid admin"><div class="stack">
     <section class="card stack"><h2>People</h2>
-    ${admin.users.map((u) => `<div class="bar rule"><strong>${esc(u.name)}</strong>${u.admin ? '<span class="tag">Admin</span>' : btn(u.active ? "Reset link" : "New link", "invite:" + u.id)}</div>`).join("")}
-    ${form("invite", field("New sign-in name", "name", "text", 'maxlength="48"'), "Create invitation")}</section>
-    <section class="card stack"><h2>Allowances</h2><p>Spending and request limits are cumulative per person and provider. Saving keeps past usage.</p>
-    ${providers ? form("limit", `<label>Person<select name="uid">${people}</select></label>${select}<div id="choices" class="stack"></div>`, "Save access") : "<p>Add an AI connection first.</p>"}</section></div>
+    ${admin.users.map(personRow).join("")}
+    ${form("invite", field("New sign-in name", "name", "text", 'maxlength="48"'), "Create invitation")}</section></div>
     <div class="stack"><section class="card stack"><h2>AI connections</h2>
     ${admin.providers
       .map(
@@ -222,6 +217,45 @@ function administration() {
     <section class="card stack"><h2>Google Classroom</h2><p>Use a Google web OAuth client with Classroom and Drive APIs enabled. Changing it disconnects current accounts.</p><small>Redirect URI</small><code>${esc(admin.callback)}</code>
     ${form("google", field("Client ID", "client") + field("Client secret", "secret", "password"), "Save Google connection")}</section></div></div>`;
 }
+function personRow(u) {
+  const count = admin.access.filter((a) => a.uid === u.id).length;
+  return `<div class="bar rule person"><div><strong>${esc(u.name)}</strong>
+    <small>${u.admin ? "Admin" : u.active ? "Active" : "Invitation pending"} · ${count ? count + " model" + (count === 1 ? "" : "s") : "No model access"}</small></div>
+    <button type="button" class="gear" data-act="settings:${u.id}" aria-label="Settings for ${esc(u.name)}" title="Settings for ${esc(u.name)}">
+    <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+    <path d="M10 2h4l.6 2.6 2 .9 2.4-1.3 2.8 2.8-1.3 2.4.9 2 2.1.6v3.5l-2.5.6-.9 1.7 1 2-2.8 2.4-2.1-1.3-1.9.6L14 23h-4l-.6-2.4-2-.9L5 21l-2.7-2.8 1.2-2.4-.9-2L.5 13V9.7L3 9l1-1.6-1-2L5.8 3l2 1.3 1.7-.5Z" transform="translate(1.2 .7) scale(.9)"/>
+    <circle cx="12" cy="12" r="3.4"/></svg></button></div>`;
+}
+function personSettings(uid, link = "", pid = null, saved = false) {
+  const u = admin.users.find((x) => x.id === uid);
+  const options = admin.providers
+    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
+    .join("");
+  popup(
+    esc(u.name),
+    `
+    ${saved ? '<strong role="status">Access saved</strong>' : ""}
+    ${
+      link
+        ? `<div class="stack invite-box"><h3>Private sign-in link</h3>
+      <p>${u.active ? "Redeeming this link resets the password and ends existing sessions." : "You can set access below before sending this link."} Expires in 24 hours. Copy it before closing.</p>
+      <input aria-label="Private sign-in link" readonly value="${esc(link)}" id="link">
+      ${btn("Copy link", "copy")}</div>`
+        : ""
+    }
+    <h3>Allowance</h3>
+    <p>${admin.access.some((a) => a.uid === uid) ? "Settings apply to the selected provider. Saving keeps past usage." : "No model access yet. Choose a provider, billing mode and allowed models to enable runs."}</p>
+    ${options ? form("limit", `<input type="hidden" name="uid" value="${uid}"><label>Provider<select name="pid" required>${options}</select></label><div id="choices" class="stack"></div>`, "Save access") : "<p>Add an AI connection first.</p>"}
+    ${u.admin || link ? "" : btn(u.active ? "Create password reset link" : "Replace invitation link", "invite:" + uid)}`,
+  );
+  if (options) {
+    const selected = pid || admin.limits.find((l) => l.uid === uid)?.pid;
+    if (selected) $("limit").elements.pid.value = selected;
+    choices();
+  }
+  modal.scrollTop = 0;
+}
+
 function choices() {
   const f = $("limit");
   if (!f) return;
@@ -235,12 +269,12 @@ function choices() {
     ${l ? btn("Test saved " + (l.dedicated ? "personal" : "provider") + " key", "personal:" + uid) + `<div id="check-user" aria-live="polite"></div>` : ""}
     <label>Billing<select name="mode" id="billing-mode" required>
       <option value="">Choose how to limit usage</option>
-      ${provider.deepseek ? '<option value="balance">DeepSeek account balance change</option>' : '<option value="reported">Provider-reported USD cost</option>'}
+      ${provider.deepseek ? '<option value="credits">Until DeepSeek credits run out</option><option value="balance">DeepSeek account balance change</option>' : '<option value="reported">Provider-reported USD cost</option>'}
       <option value="requests">Request limit only</option>
     </select></label>
     <p id="billing-info"></p>
     <div id="budget">${field("Budget in USD", "cap", "number", 'min="0" step="0.000001" value="' + (l?.cap || 0) / 1e6 + '"')}</div>
-    ${field("Maximum requests", "calls", "number", 'min="0" value="' + (l?.calls ?? 100) + '"')}
+    <div id="request-cap">${field("Maximum requests", "calls", "number", 'min="0" value="' + (l?.calls ?? 100) + '"')}</div>
     <b>Allowed models</b>${
       admin.models
         .filter((m) => m.pid === pid)
@@ -252,7 +286,7 @@ function choices() {
     }`;
   $("billing-mode").value = l?.mode || "";
   billingInfo();
-  if (l)
+  if (l && (l.pending || ["balance", "reported"].includes(l.mode)))
     $("choices").insertAdjacentHTML(
       "beforeend",
       btn("Reconcile spending", "reconcile:" + uid),
@@ -260,9 +294,16 @@ function choices() {
 }
 function billingInfo() {
   const mode = $("billing-mode").value;
-  $("budget").hidden = mode === "requests" || !mode;
+  $("budget").hidden = !["balance", "reported"].includes(mode);
+  $("request-cap").hidden = mode === "credits" || !mode;
+  for (const id of ["budget", "request-cap"]) {
+    const group = $(id);
+    group.querySelector("input").disabled = group.hidden;
+  }
   $("billing-info").textContent =
     {
+      credits:
+        "DeepSeek enforces the limit. Rubikon Z has no local cap in this mode. Use a key from this person's capped project. Anyone using the same project shares its budget.",
       balance:
         "Use a USD account dedicated to Rubikon Z. One request runs at a time. Other activity or delayed billing can skew estimates. The last request can exceed the budget. Unconfirmed charges pause access.",
       reported:
@@ -306,14 +347,7 @@ async function refresh() {
           ? administration()
           : `<div class="card stack"><h2>${esc(me.name)}</h2><p>Sign in with this name and your password.</p>${btn(me.connected ? "Disconnect Classroom" : "Connect Classroom", me.connected ? "disconnect" : "connect")}${btn("Show walkthrough", "step:0")}${btn("Sign out", "logout")}</div>`
     }</div>`;
-  choices();
   if (me.welcome) walkthrough(0);
-}
-function showLink(link) {
-  popup(
-    "Private sign-in link",
-    `<p>Send this to the intended person only. It expires in 24 hours and works once. Redeeming a new link resets the password and signs out other sessions.</p><input readonly value="${esc(link)}" id="link">${btn("Copy link", "copy", "primary")}`,
-  );
 }
 // The export remains in the administrator's browser. Only the confirmed total is posted.
 function parseReport(text) {
@@ -423,6 +457,7 @@ async function loadReport(input) {
 async function click(action) {
   const [act, arg] = action.split(":"),
     id = +arg;
+  if (act === "settings") return personSettings(id);
   if (act === "probe") return testSaved(id);
   if (act === "personal") return testSaved(+$("limit").elements.pid.value, id);
   if (act === "reconcile") {
@@ -450,18 +485,17 @@ async function click(action) {
   if (act === "step") return walkthrough(id);
   if (act === "copy") {
     await navigator.clipboard.writeText($("link").value);
-    return tell("Copied");
+    $("link").nextElementSibling.textContent = "Copied";
+    return;
   }
   if (act === "invite") {
-    if (confirm("Replace this person’s sign-in link?"))
-      showLink(
-        (
-          await api("admin/invite", {
-            name: admin.users.find((u) => u.id === id).name,
-            renew: true,
-          })
-        ).link,
-      );
+    if (confirm("Replace this person’s sign-in link?")) {
+      const r = await api("admin/invite", {
+        name: admin.users.find((u) => u.id === id).name,
+        renew: true,
+      });
+      personSettings(r.uid, r.link);
+    }
     return;
   }
   if (act === "upload" || (act === "start" && !id)) return upload();
@@ -546,17 +580,15 @@ document.addEventListener("submit", async (e) => {
         : ["auth", "upload"].includes(f.id)
           ? f.id
           : "admin/" + f.id;
+    const link = $("link")?.value;
     const r = await api(path, f.id === "upload" ? fd : body);
     if (!r) return;
     invite = "";
     modal.close();
     await refresh();
-    if (["limit", "reconcile"].includes(f.id) && $("limit")) {
-      $("limit").elements.uid.value = body.uid;
-      $("limit").elements.pid.value = body.pid;
-      choices();
-    }
-    if (r.link) showLink(r.link);
+    if (["limit", "reconcile"].includes(f.id))
+      personSettings(+body.uid, link, +body.pid, true);
+    else if (r.link) personSettings(r.uid, r.link);
     else if (tab === "Admin") tell("Saved");
   } catch (err) {
     tell(err.message);
