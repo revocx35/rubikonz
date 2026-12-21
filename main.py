@@ -22,7 +22,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 import classroom
-from db import check, db, digest, root, seal, token
+from db import check, db, digest, seal, token
 from gateway import allowed, run_box
 
 syncing = set()
@@ -188,14 +188,16 @@ def auth(request: Request, data: dict):
     key = data.get("key", "")
     p = data.get("password", "")
     with db() as c:
-        if key:
+        setup = data.get("setup") is True
+        if setup or key:
             check(isinstance(key, str) and key.isascii(), "Invalid link.", 400)
             salt = token()
             stored = salt + ":" + password(p, salt)
-            if not c.execute("SELECT 1 FROM users").fetchone():
+            if setup:
                 check(
-                    hmac.compare_digest(key, (root / "setup").read_text()),
-                    "Invalid setup link.",
+                    not key and not c.execute("SELECT 1 FROM users LIMIT 1").fetchone(),
+                    "Setup is complete. Reload to sign in.",
+                    409,
                 )
                 check(1 <= len(name) <= 48, "Enter a name.", 400)
                 uid = c.execute(
@@ -228,7 +230,6 @@ def auth(request: Request, data: dict):
         c.execute(
             "INSERT INTO sessions VALUES(?,?,?)", (digest(session), uid, now + 604800)
         )
-    (root / "setup").unlink(missing_ok=True)
     response = JSONResponse({"ok": True})
     response.set_cookie(
         "rz",

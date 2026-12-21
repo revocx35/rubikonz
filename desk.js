@@ -76,36 +76,37 @@ function popup(title, body) {
 function login(setup) {
   me = null;
   modal.close();
-  const joining = invite || setup;
-  app.innerHTML = `<div class="login"><div class="cover">${brand}<h1>Your study desk,<br>in one place.</h1>${art}<b>Assignments &nbsp; / &nbsp; Drafts &nbsp; / &nbsp; Review</b></div>
-  <div class="sign stack">${brand}<div class="eyebrow">Study workspace</div>
-  <h1>${setup ? "Set up your desk" : invite ? "You’re invited" : "Welcome back"}</h1>
-  <p>${setup ? "Open the private setup link to create the administrator account." : invite ? "Set a password for your account. Your administrator has chosen your sign-in name." : "Sign in to pick up where you left off."}</p>
-  ${
-    setup && !invite
+  if (setup) invite = "";
+  const joining = setup || invite;
+  const title = setup
+    ? "Create admin account"
+    : invite
+      ? "Set your password"
+      : "Sign in";
+  const fields =
+    (setup ? '<input type="hidden" name="mode" value="setup">' : "") +
+    (invite
       ? ""
-      : form(
-          "auth",
-          (!invite || setup
-            ? field(
-                "Sign-in name",
-                "name",
-                "text",
-                'maxlength="48" autocomplete="username"',
-              )
-            : "") +
-            field(
-              joining ? "Choose a password" : "Password",
-              "password",
-              "password",
-              'minlength="12" maxlength="256" placeholder="At least 12 characters" autocomplete="' +
-                (joining ? "new" : "current") +
-                '-password"',
-            ),
-          joining ? "Create account →" : "Sign in →",
-        )
-  }
-    ${invite ? '<a href="/">Return to sign in</a>' : "<small>New here? Use the private link from your administrator.</small>"}</div></div>`;
+      : field(
+          "Sign-in name",
+          "name",
+          "text",
+          'maxlength="48" autocomplete="username"',
+        )) +
+    field(
+      joining ? "Choose a password" : "Password",
+      "password",
+      "password",
+      'minlength="12" maxlength="256" autocomplete="' +
+        (joining ? "new" : "current") +
+        '-password"' +
+        (joining ? ' placeholder="At least 12 characters"' : ""),
+    );
+  app.innerHTML = `<div class="login"><section class="sign stack card">
+    ${brand}<h1>${title}</h1>
+    ${form("auth", fields, setup ? "Create admin account" : invite ? "Save and sign in" : "Sign in")}
+    ${invite ? '<a href="/">Return to sign in</a>' : ""}
+    </section></div>`;
 }
 function walkthrough(step) {
   const slides = [
@@ -358,7 +359,10 @@ document.addEventListener("submit", async (e) => {
     b = f.querySelector("button:not([type])");
   b.disabled = true;
   try {
-    if (f.id === "auth") body.key = invite;
+    if (f.id === "auth") {
+      body.key = invite;
+      body.setup = fd.get("mode") === "setup";
+    }
     if (f.id === "limit") body.models = fd.getAll("models");
     const path =
       f.id === "run"

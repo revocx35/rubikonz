@@ -4,7 +4,7 @@ An invitation-only homework desk with a private Hermes worker for each active st
 
 ## First use
 
-1. Open the private setup link. Choose the administrator name and a password of at least 12 characters. The setup key is consumed once.
+1. Open the homepage and choose an administrator name and a password of at least 12 characters. Whoever completes setup first becomes administrator. After that, only invitations can create accounts.
 2. Under **Admin**, add an OpenAI Chat Completions or Anthropic Messages connection. Include the API version in the HTTPS base URL where applicable. Save the exact model ID and its maximum input and output prices in USD per million tokens.
 3. Create a person, copy the private link and send it directly to that person. Links expire after 24 hours. A replacement link resets the password when redeemed.
 4. Under **Allowances**, choose a person and provider, set the dollar and request caps, check the allowed models and save. Do this for the administrator too. To give two people $6 and $3 on DeepSeek, save two allowances against the same connection. Models on that connection share the allowance.
@@ -41,7 +41,7 @@ python3 -m venv .venv
 
 The network test contacts example.org. The smoke test runs real Hermes containers with simulated AI responses and does not need paid credentials. Run tests in a development checkout.
 
-For a local start use `.venv/bin/uvicorn main:app --no-access-log` and visit http://localhost:8000 with a hash sign followed by the contents of the private data/setup file. For a server use the included systemd unit with the checkout in /opt/rz and a dedicated rubikonz account. Give it write access to data only within the checkout. Set ORIGIN to the full external HTTPS origin in /etc/rubikonz.env. Use a single process. Terminate TLS at the reverse proxy, allow 9 MB request bodies, limit incoming requests and keep the application port private. Avoid logging OAuth query parameters.
+For a local start use `.venv/bin/uvicorn main:app --no-access-log` and visit http://localhost:8000. For a server use the included systemd unit with the checkout in /opt/rz and a dedicated rubikonz account. Give it write access to data only within the checkout. Set ORIGIN to the full external HTTPS origin in /etc/rubikonz.env. Use a single process. Terminate TLS at the reverse proxy, allow 9 MB request bodies, limit incoming requests and keep the application port private. Avoid logging OAuth query parameters.
 
 Back up the SQLite store together with data/key using encrypted backups. The key protects provider and OAuth secrets. Uploaded assignments and drafts are stored in SQLite. Operators with guest access can read these records. Never publish the data directory, private links or credentials.
 

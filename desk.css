@@ -312,36 +312,16 @@ pre {
 .login {
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: 1.05fr 1fr;
-  background: white;
-}
-.cover {
-  position: relative;
-  padding: 7vw;
-  background: linear-gradient(150deg, #e8eaff, #dcd6ff);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 36px;
-  overflow: hidden;
-}
-.cover h1 {
-  font-size: clamp(44px, 5.4vw, 86px);
-  line-height: 1.02;
-  letter-spacing: -0.06em;
-}
-.cover .art {
-  width: min(100%, 480px);
-  align-self: center;
+  place-items: center;
+  padding: 20px;
 }
 .sign {
-  align-self: center;
-  justify-self: center;
-  width: min(380px, 86%);
-  padding: 50px 0;
+  width: min(430px, 100%);
+  padding: clamp(22px, 6vw, 38px);
+  gap: 26px;
 }
-.sign .brand {
-  display: none;
+.sign h1 {
+  font-size: clamp(24px, 5vw, 30px);
 }
 .admin {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -351,17 +331,11 @@ pre {
   padding-top: 14px;
 }
 @media (max-width: 840px) {
-  .grid,
-  .login {
+  .grid {
     grid-template-columns: 1fr;
   }
-  .cover,
   .hero .art {
     display: none;
-  }
-  .sign .brand {
-    display: flex;
-    margin-bottom: 40px;
   }
   .hero p {
     max-width: 100%;

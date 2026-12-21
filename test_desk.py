@@ -14,7 +14,6 @@ import main
 def desk(tmp_path, monkeypatch):
     previous = db.root
     monkeypatch.setattr(db, "root", tmp_path)
-    monkeypatch.setattr(main, "root", tmp_path)
     with (
         db.sqlite3.connect(previous / "desk.db") as source,
         db.sqlite3.connect(tmp_path / "desk.db") as dest,
@@ -23,12 +22,13 @@ def desk(tmp_path, monkeypatch):
             "SELECT sql FROM sqlite_master WHERE type='table'"
         ):
             dest.execute(sql)
-    (tmp_path / "setup").write_text("setup")
     with client() as owner:
         assert (
             owner.post("/auth", json=credentials("owner", "invalid")).status_code == 403
         )
-        post(owner, "auth", credentials("owner", "setup"))
+        assert owner.get("/state").json() == {"setup": True}
+        post(owner, "auth", dict(credentials("owner", ""), setup=True))
+        assert owner.get("/state").json()["admin"] == 1
         yield owner
 
 
@@ -204,3 +204,14 @@ def test_classroom_gating_and_drafts(desk, monkeypatch):
     post(desk, "do/attach", dict(id=1))
     assert uploaded == ["pdf", "draft"]
     assert desk.get("/state").json()["jobs"][0]["status"] == "Attached"
+
+
+def test_registration_closes_after_first_account(desk):
+    with client() as visitor:
+        assert visitor.get("/state").status_code == 401
+        stranger = credentials("stranger", "")
+        assert visitor.post("/auth", json=dict(stranger, setup=True)).status_code == 409
+        assert visitor.post("/auth", json=stranger).status_code == 403
+        post(visitor, "auth", credentials("owner", ""))
+        assert visitor.get("/state").json()["admin"] == 1
+        assert len(desk.get("/admin").json()["users"]) == 1

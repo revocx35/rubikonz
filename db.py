@@ -76,5 +76,3 @@ with db() as c:
       classroom TEXT, status TEXT, answer TEXT, created REAL, UNIQUE(uid,classroom));
     CREATE TABLE IF NOT EXISTS events(uid INTEGER, job INTEGER, message TEXT, created REAL);
     """)
-    if not c.execute("SELECT 1 FROM users").fetchone():
-        private("setup", token().encode())
