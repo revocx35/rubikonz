@@ -405,3 +405,14 @@ dialog h2 {
 .model-list input {
   flex-shrink: 0;
 }
+.font strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.font button {
+  flex-shrink: 0;
+}
+.font {
+  flex-wrap: nowrap;
+  padding-bottom: 14px;
+}

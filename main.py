@@ -22,6 +22,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 import billing
 import classroom
+import paper
 from db import check, db, digest, seal, token
 from gateway import allowed, run_box, public
 
@@ -151,6 +152,19 @@ def pdf(job):
     return buf.getvalue()
 
 
+def output(c, uid, job):
+    """The PDF to download or attach. A handwritten draft never falls back to typed."""
+    row = paper.stored(c, uid, job["id"])
+    if row is None:
+        return pdf(job)
+    check(
+        row["pdf"],
+        "This draft needs handwriting. Add a font in Account, then choose Use handwriting.",
+        409,
+    )
+    return row["pdf"]
+
+
 def password(p, salt):
     check(isinstance(p, str) and 12 <= len(p) <= 256, "Use 12 to 256 characters.", 400)
     return hashlib.scrypt(
@@ -176,7 +190,7 @@ def rows(c, sql, *args):
 @app.middleware("http")
 async def security(request, call_next):
     if request.method == "POST" and int(request.headers.get("content-length", "0")) > (
-        8500000 if request.url.path == "/upload" else 64000
+        8500000 if request.url.path in ("/upload", "/fonts") else 64000
     ):
         return JSONResponse({"error": "Request too large."}, 413)
     if request.method == "POST" and (
@@ -223,6 +237,7 @@ async def unavailable(request, exc):
 @app.get("/")
 @app.get("/desk.js")
 @app.get("/desk.css")
+@app.get("/favicon.svg")
 def ui(request: Request):
     return FileResponse(request.url.path[1:] or "index.html")
 
@@ -308,6 +323,7 @@ def state(request: Request):
             connected=bool(u["google"]),
             google=bool(c.execute("SELECT 1 FROM settings").fetchone()),
             busy=uid in tasks,
+            fonts=paper.fonts(c, uid),
             models=rows(
                 c,
                 """SELECT m.id,m.model,p.name FROM models m JOIN providers p ON p.id=m.pid
@@ -530,7 +546,10 @@ def detail(request: Request, jid: int):
     with db() as c:
         uid = identity(c, request)["id"]
         j = owned(c, uid, jid)
+        sheet = paper.stored(c, uid, jid)
         return dict(
+            paper=sheet is not None,
+            rendered=bool(sheet and sheet["pdf"]),
             prompt=j["prompt"],
             answer=j["answer"],
             ext=j["ext"],
@@ -546,10 +565,12 @@ def detail(request: Request, jid: int):
 @app.get("/pdf/{jid}")
 def download(request: Request, jid: int):
     with db() as c:
-        j = owned(c, identity(c, request)["id"], jid)
+        uid = identity(c, request)["id"]
+        j = owned(c, uid, jid)
         check(j["answer"], "No draft yet.", 404)
+        data = output(c, uid, j)
     return Response(
-        pdf(j),
+        data,
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename=draft-{jid}.pdf"},
     )
@@ -582,11 +603,7 @@ async def upload(request: Request):
         check(title and (prompt or blob), "Add instructions or a file.", 400)
         with db() as c:
             check(
-                c.execute(
-                    "SELECT coalesce(sum(length(file)),0) FROM jobs WHERE uid=?", (uid,)
-                ).fetchone()[0]
-                + len(blob or b"")
-                <= 250000000,
+                paper.used(c, uid) + len(blob or b"") <= paper.QUOTA,
                 "File quota reached.",
                 409,
             )
@@ -608,14 +625,58 @@ async def upload(request: Request):
     return {"ok": True}
 
 
+@app.post("/fonts")
+async def upload_font(request: Request):
+    with db() as c:
+        uid = identity(c, request)["id"]
+    check("content-length" in request.headers, "Upload size required.", 411)
+    async with one_at_a_time(uid), request.form(max_files=1, max_fields=0) as form:
+        f = form.get("file")
+        check(f, "Choose at least one font first.", 400)
+        await paper.add_font(
+            uid, f.filename or "font.ttf", await f.read(paper.MAX_BYTES + 1)
+        )
+    with db() as c:
+        return dict(fonts=paper.fonts(c, uid))
+
+
+@asynccontextmanager
+async def one_at_a_time(uid):
+    check(uid not in paper.busy, "Handwriting is busy. Try again shortly.", 409)
+    paper.busy.add(uid)
+    try:
+        yield
+    finally:
+        paper.busy.discard(uid)
+
+
+async def handwrite(uid, j):
+    async with one_at_a_time(uid):
+        data, message = await paper.render(uid, j["id"], j["answer"])
+    with db() as c:
+        now = owned(c, uid, j["id"])
+        check(
+            now["status"] == "Review" and now["answer"] == j["answer"],
+            "The draft changed. Try again.",
+            409,
+        )
+        paper.save(c, uid, j["id"], data)
+        event(c, uid, j["id"], "Review", message)
+
+
 async def execute(uid, jid, mid, note):
     try:
         with db() as c:
             j = owned(c, uid, jid)
+            handwritten = paper.stored(c, uid, jid) is not None
         prompt = j["title"] + "\n" + j["prompt"]
         if j["answer"]:
             prompt += (
-                "\nPrevious draft:\n" + j["answer"] + "\nRequested changes: " + note
+                "\nPrevious draft:\n"
+                + (paper.MARKER + "\n" if handwritten else "")
+                + j["answer"]
+                + "\nRequested changes: "
+                + note
             )
         answer = await run_box(
             uid,
@@ -626,10 +687,29 @@ async def execute(uid, jid, mid, note):
                 file=base64.b64encode(j["file"] or b"").decode(),
             ),
         )
+        handwritten, answer = paper.split(answer)
+        sheet = None
+        if handwritten:
+            # Keep the finished draft even if it cannot be rendered yet.
+            try:
+                sheet, message = await paper.render(uid, jid, answer)
+            except Exception as e:
+                message = "Handwriting requested but not rendered. " + (
+                    e.detail if isinstance(e, HTTPException) else "Try again."
+                )
         with db() as c:
             c.execute(
                 "UPDATE jobs SET answer=? WHERE uid=? AND id=?", (answer, uid, jid)
             )
+            if handwritten:
+                try:
+                    paper.save(c, uid, jid, sheet)
+                except HTTPException as e:
+                    paper.save(c, uid, jid, None)
+                    message = "Handwriting requested but not saved. " + e.detail
+                event(c, uid, jid, "Review", message)
+            else:
+                paper.clear(c, uid, jid)
             event(c, uid, jid, "Review")
     except Exception as e:
         msg = (
@@ -659,7 +739,10 @@ async def action(request: Request, action: str, data: dict):
         if action == "disconnect":
             c.execute("UPDATE users SET google=NULL,state=NULL WHERE id=?", (uid,))
             return {"ok": True}
-        if action in ("run", "attach", "finish"):
+        if action == "unfont":
+            paper.remove_font(c, uid, str(data["font"]))
+            return {"ok": True}
+        if action in ("run", "attach", "finish", "handwrite", "typed"):
             jid = int(data["id"])
             j = owned(c, uid, jid)
             check(
@@ -687,19 +770,29 @@ async def action(request: Request, action: str, data: dict):
                 )
                 return {"ok": True}
             check(j["answer"], "Generate a draft first.", 400)
+            if action in ("handwrite", "typed"):
+                check(j["status"] == "Review", "Only drafts in review can change.", 409)
+            if action == "typed":
+                paper.clear(c, uid, jid)
+                return {"ok": True}
+            if action != "handwrite":
+                data = output(c, uid, j)
             if action == "finish":
-                pdf(j)
                 event(c, uid, jid, "Finished")
                 return {"ok": True}
-            check(j["classroom"] and u["google"] and j["status"] == "Review")
-            event(c, uid, jid, "Uploading")
+            if action == "attach":
+                check(j["classroom"] and u["google"] and j["status"] == "Review")
+                event(c, uid, jid, "Uploading")
+    if action == "handwrite":
+        await handwrite(uid, j)
+        return {"ok": True}
     if action == "connect":
         return dict(url=classroom.authorize(uid, callback))
     if action == "discover":
         return dict(count=await sync(uid))
     if action == "attach":
         try:
-            await classroom.draft(uid, j, pdf(j))
+            await classroom.draft(uid, j, data)
         except Exception:
             with db() as c:
                 event(c, uid, jid, "Review", "Upload not confirmed. Check Classroom.")

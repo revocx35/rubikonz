@@ -459,3 +459,11 @@ def test_paginated_models(monkeypatch):
         discover_models(dict(url="https://example.org/v1", kind="anthropic"), None)
     )
     assert len(result) == 121 and result[-1] == "last"
+
+
+def test_favicon():
+    with client() as visitor:
+        assert 'href="/favicon.svg"' in visitor.get("/").text
+        icon = visitor.get("/favicon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")

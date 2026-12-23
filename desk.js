@@ -184,7 +184,7 @@ async function job(id) {
   popup(
     esc(j.title),
     `<p>${esc(d.prompt)} ${d.ext ? " · " + esc(d.ext).toUpperCase() : ""}</p>
-    ${d.answer ? `<pre>${esc(d.answer)}</pre><a class="btn" href="/pdf/${id}">Download PDF ↓</a>` : ""}
+    ${d.answer ? `<pre>${esc(d.answer)}</pre>${draftOutput(j, d)}` : ""}
     ${j.status === "Failed" ? '<p class="error">' + esc(j.latest) + "</p>" : ""}
     ${["Queued", "Discovered", "Failed"].includes(j.status) ? btn(j.status === "Discovered" ? "Review and queue" : "Edit instructions", "edit") : ""}
     ${me.models.length && ["Queued", "Failed", "Review"].includes(j.status) ? btn(d.answer ? "Request changes" : "Run Hermes", "start:" + id, "primary") : ""}
@@ -192,6 +192,45 @@ async function job(id) {
     ${["Review", "Attached"].includes(j.status) ? btn("Mark finished here", "finish:" + id) : ""}
     <details><summary>Activity</summary>${d.events.map((e) => "<p>" + date(e.created) + " · " + esc(e.message) + "</p>").join("")}</details>`,
   );
+}
+function draftOutput(j, d) {
+  const ready = !d.paper || d.rendered;
+  const switches =
+    j.status !== "Review"
+      ? ""
+      : (me.fonts.length
+          ? btn(
+              d.rendered ? "Render handwriting again" : "Use handwriting",
+              "handwrite:" + j.id,
+            )
+          : "") + (d.paper ? btn("Use typed PDF", "typed:" + j.id) : "");
+  return `${d.paper ? `<div class="flex"><span class="tag">Handwritten</span></div>` : ""}
+    ${ready ? `<a class="btn" href="/pdf/${j.id}">Download PDF ↓</a>` : `<p class="error">This draft needs handwriting. ${me.fonts.length ? "Choose Use handwriting to render it." : "Add a font in Account first."}</p>`}
+    ${switches}${ready || me.fonts.length ? "" : btn("Open Account", "Account")}`;
+}
+function handwriting() {
+  return `<section class="card stack"><div class="bar"><h2>Handwriting</h2><small>${me.fonts.length} of 8 fonts</small></div>
+    <p>Add TTF or OTF fonts made from your own handwriting. Only your drafts use them. Several samples look more natural, because each letter is picked at random from the fonts that include it.</p>
+    <p>Hermes uses handwriting when an assignment has to be done on paper. You can also switch any draft while reviewing it.</p>
+    <div>${me.fonts.map((f) => `<div class="bar rule font"><strong>${esc(f.name)}</strong><button type="button" data-act="unfont:${esc(f.id)}" aria-label="Remove ${esc(f.name)}">Remove</button></div>`).join("") || "<small>No fonts yet.</small>"}</div>
+    ${form("fonts", '<label>Font files<input required multiple type="file" name="file" accept=".ttf,.otf,font/ttf,font/otf"></label><small>8 MB maximum each. Exact duplicates are ignored.</small>', "Add fonts")}</section>`;
+}
+// One request per file keeps uploads within the reverse proxy's body limit.
+async function addFonts(files) {
+  const failed = [];
+  for (const [i, file] of files.entries()) {
+    tell(`Checking font ${i + 1} of ${files.length}…`);
+    try {
+      if (file.size > 8e6) throw Error("The font is larger than 8 MB.");
+      const fd = new FormData();
+      fd.append("file", file);
+      if (!(await api("fonts", fd))) return;
+    } catch (err) {
+      failed.push(file.name + ": " + err.message);
+    }
+  }
+  await refresh();
+  tell(failed.join(" ") || "Fonts saved");
 }
 function administration() {
   return `<h1>Administration</h1><div class="grid admin"><div class="stack">
@@ -392,7 +431,7 @@ async function refresh() {
         ? desk()
         : tab === "Admin" && me.admin
           ? administration()
-          : `<div class="card stack"><h2>${esc(me.name)}</h2><p>Sign in with this name and your password.</p>${btn(me.connected ? "Disconnect Classroom" : "Connect Classroom", me.connected ? "disconnect" : "connect")}${btn("Show walkthrough", "step:0")}${btn("Sign out", "logout")}</div>`
+          : `<div class="stack"><div class="card stack"><h2>${esc(me.name)}</h2><p>Sign in with this name and your password.</p>${btn(me.connected ? "Disconnect Classroom" : "Connect Classroom", me.connected ? "disconnect" : "connect")}${btn("Show walkthrough", "step:0")}${btn("Sign out", "logout")}</div>${handwriting()}</div>`
     }</div>`;
   if (me.welcome) walkthrough(0);
 }
@@ -548,6 +587,18 @@ async function click(action) {
   if (act === "upload" || (act === "start" && !id)) return upload();
   if (act === "edit") return upload(current.j, current.d);
   if (act === "job") return job(id);
+  if (act === "unfont") {
+    if (!confirm("Remove this font? Finished PDFs keep their handwriting."))
+      return;
+    await api("do/unfont", { font: arg });
+    return refresh();
+  }
+  if (act === "handwrite" || act === "typed") {
+    if (act === "handwrite") tell("Writing it out…");
+    if (!(await api("do/" + act, { id }))) return;
+    await refresh();
+    return job(id);
+  }
   if (act === "start") {
     const j = me.jobs.find((x) => x.id === id);
     return popup(
@@ -616,6 +667,7 @@ document.addEventListener("submit", async (e) => {
     b = f.querySelector("button:not([type])");
   b.disabled = true;
   try {
+    if (f.id === "fonts") return await addFonts(fd.getAll("file"));
     if (f.id === "auth") {
       body.key = invite;
       body.setup = fd.get("mode") === "setup";

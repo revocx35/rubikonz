@@ -70,6 +70,21 @@ async def smoke():
         assert "Demo draft" in answer, answer[:100]
         print(kind, "passed")
 
+    import paper
+
+    with open("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "rb") as f:
+        font = f.read()
+    await paper.add_font(9001, "demo.ttf", font)
+    pdf, message = await paper.render(9001, 1, "Demo draft")
+    assert pdf.startswith(b"%PDF") and "1 page" in message
+    try:
+        await paper.add_font(9001, "bad.ttf", b"not a font")
+    except Exception as e:
+        assert getattr(e, "status_code", None) == 400, e
+    else:
+        raise AssertionError("Expected a rejected font")
+    print("Handwriting container passed")
+
     attempts = 0
 
     async def denied(self, url, **options):

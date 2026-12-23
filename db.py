@@ -76,5 +76,8 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS jobs(
       id INTEGER PRIMARY KEY, uid INTEGER, title TEXT, prompt TEXT, file BLOB, ext TEXT,
       classroom TEXT, status TEXT, answer TEXT, created REAL, UNIQUE(uid,classroom));
+    CREATE TABLE IF NOT EXISTS fonts(
+      uid INTEGER, hash TEXT, name TEXT, data BLOB, PRIMARY KEY(uid,hash));
+    CREATE TABLE IF NOT EXISTS papers(job INTEGER PRIMARY KEY, uid INTEGER, pdf BLOB);
     CREATE TABLE IF NOT EXISTS events(uid INTEGER, job INTEGER, message TEXT, created REAL);
     """)

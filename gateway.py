@@ -207,6 +207,48 @@ async def forward(uid, mid, ip, url, path, raw, anthropic):
     return result
 
 
+def docker_run(name, memory="1536m"):
+    """Shared sandbox flags. Every container that touches user content uses these."""
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,size=256m,mode=1777",
+        "--memory",
+        memory,
+        "--cpus",
+        "1.5",
+        "--pids-limit",
+        "128",
+        "--log-driver",
+        "none",
+    ]
+
+
+async def remove_box(name):
+    with suppress(Exception):
+        stop = await asyncio.create_subprocess_exec(
+            "docker",
+            "rm",
+            "-f",
+            name,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(stop.wait(), 15)
+
+
 async def run_box(uid, mid, job):
     with db() as c:
         model = allowed(c, uid, mid)
@@ -259,29 +301,7 @@ async def run_box(uid, mid, job):
             os.chmod(d + "/" + port, 0o666)
         try:
             proc = await asyncio.create_subprocess_exec(
-                "docker",
-                "run",
-                "--rm",
-                "-i",
-                "--name",
-                name,
-                "--network",
-                "none",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,size=256m,mode=1777",
-                "--memory",
-                "1536m",
-                "--cpus",
-                "1.5",
-                "--pids-limit",
-                "128",
-                "--log-driver",
-                "none",
+                *docker_run(name),
                 "-v",
                 d + ":/run/rz:ro",
                 "rz-worker",
@@ -323,13 +343,4 @@ async def run_box(uid, mid, job):
         finally:
             web_proxy.close()
             await server.cleanup()
-            with suppress(Exception):
-                stop = await asyncio.create_subprocess_exec(
-                    "docker",
-                    "rm",
-                    "-f",
-                    name,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await asyncio.wait_for(stop.wait(), 15)
+            await remove_box(name)

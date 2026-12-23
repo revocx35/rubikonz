@@ -10,6 +10,12 @@ An invitation-only homework desk with a private Hermes worker for each active st
 4. In the person's settings, choose a provider and billing mode, search for the models you want to allow, check them and save. Filtering keeps checked items selected. New models start unchecked. Repeat for each connection. The administrator needs an allowance to run Hermes too. Accepting an invitation preserves the administrator's choices.
 5. Add instructions or a text-based PDF, TXT, MD or CSV. Select **Run**, choose a model and review the result. Use **Request changes** for revisions. **Mark finished here** records a local decision only.
 
+### Handwriting
+
+Each person can add up to eight TTF or OTF fonts, 8 MB each, under **Account → Handwriting**. Fonts are private to that account. For natural variation, fill the same glyph sheet several times and build a separate font from each sample. Include Turkish letters in each sample if you want those to vary too. Exact duplicates are ignored.
+
+Hermes marks a draft as handwritten when the assignment has to be done on paper. Rubikon Z then picks a font for each character from those that include it, varies each letter slightly and produces a grayscale, scan-style PDF of up to 12 A4 pages. While a draft is in review, **Use handwriting** and **Use typed PDF** switch it without another model request. **Render handwriting again** applies newly added fonts. A handwritten draft without a font is refused, never silently typed. Saved PDFs keep their appearance when fonts change and count towards the 250 MB file quota.
+
 ### Accounting
 
 Under **Admin → People**, open the gear beside the name and select a connection. Optionally paste a separate provider-issued API key for that person. Leave the field blank to keep the existing key. A personal key takes precedence over the connection key. Both are encrypted at rest and tested from the server. A successful test confirms metadata access only. Workers receive a short-lived capability scoped to the selected model.
@@ -42,20 +48,22 @@ git clone --no-checkout https://github.com/NousResearch/hermes-agent.git ../herm
 git -C ../hermes-source archive 4d04303818b61bf3aa09278af48356315515965b > hermes.tar
 docker build -t rz-worker .
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt pytest fonttools==4.69.1
 .venv/bin/python -m pytest -q
 .venv/bin/python network_check.py
 .venv/bin/python smoke.py
 ```
 
-The network test contacts example.org. The smoke test runs real Hermes containers with simulated AI responses and does not need paid credentials. Run tests in a development checkout.
+The network test contacts example.org. The smoke test runs real Hermes and handwriting containers with simulated AI responses and does not need paid credentials. Run tests in a development checkout.
 
 For a local start use `.venv/bin/uvicorn main:app --no-access-log` and visit http://localhost:8000. For a server use the included systemd unit with the checkout in /opt/rz and a dedicated rubikonz account. Give it write access to data only within the checkout. Set ORIGIN to the full external HTTPS origin in /etc/rubikonz.env. Use a single process. Terminate TLS at the reverse proxy, allow 9 MB request bodies, limit incoming requests and keep the application port private. Avoid logging OAuth query parameters.
 
-Back up the SQLite store together with data/key using encrypted backups. The key protects provider and OAuth secrets. Uploaded assignments and drafts are stored in SQLite. Operators with guest access can read these records. Never publish the data directory, private links or credentials.
+Back up the SQLite store together with data/key using encrypted backups. The key protects provider and OAuth secrets. Uploaded assignments, drafts, fonts and handwritten PDFs are stored in SQLite. Operators with guest access can read these records. Never publish the data directory, private links or credentials.
 
 ## Isolation and limits
 
 Each run starts a fresh non-root Docker container, with a read-only filesystem, no Linux capabilities, a bounded temporary workspace and no direct network interface beyond loopback. Two Unix sockets provide a filtered public IPv4 HTTPS tunnel on port 443 and the AI gateway. DNS answers are checked before connecting to the selected IP. The agent has no Docker socket or Google credentials. Work is retained in the service between runs. Limits are one run per user, four concurrent runs, 12 agent iterations and ten minutes per run.
+
+Handwriting fonts are untrusted files. They are only parsed in a separate container from the same image, with the same restrictions, no sockets and a two-minute limit. Two of these can run at once. Rebuild the image after changing worker.py or handwriting.py.
 
 Public web access can transmit content to external sites. Review assignments for sensitive information before sending them to a model. Isolate the deployment from private networks at the infrastructure layer as an additional precaution. The release has not undergone an independent security audit.

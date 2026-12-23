@@ -1,5 +1,11 @@
 # Development log
 
+## 0.5.0
+
+Added private handwriting fonts per account and handwritten PDFs, using the renderer from Rubikon. It matches size, baseline and pen width across fonts, then mixes them per character. Hermes requests handwriting with a marker line and the student can switch a draft in review. Fonts are parsed in a container without network access because any invited user can upload one. The worker image needs a rebuild. New tables: fonts and papers.
+
+Added favicon.svg, the header logo mark, served at /favicon.svg and linked from index.html. If the mark in desk.js or the accent colour changes, update favicon.svg too. Deploy it together with index.html and main.py.
+
 ## 0.4.0
 
 Replaced manual model entry with automatic provider discovery. The People settings filter model names while preserving selections. Refreshes add new IDs without changing permissions.
